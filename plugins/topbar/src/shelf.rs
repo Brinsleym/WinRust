@@ -359,7 +359,7 @@ unsafe fn render(hwnd: HWND, apps: &[(HICON, bool)], words: &[(String, u32)], ac
         }
         for fx in 0..foot {
             let a = (foot_cover(fx as f32 + 0.5, fy as f32 + 0.5, foot as f32) * 255.0) as u32;
-            let tone = |c: u32| a << 24 | ((c >> 16 & 255) * a / 255) << 16 | ((c >> 8 & 255) * a / 255) << 8 | (c & 255) * a / 255;
+            let tone = |c: u32| a << 24 | ((c >> 16 & 255) * a / 255) << 16 | ((c >> 8 & 255) * a / 255) << 8 | ((c & 255) * a / 255);
             px[(y * w + fx) as usize] = tone(row[1]);
             px[(y * w + w - 1 - fx) as usize] = tone(row[(wi - 2) as usize]);
         }

@@ -128,7 +128,7 @@ pub(crate) unsafe fn edit(file: &std::path::Path) -> bool {
         i.lpVerb = verb.as_ptr();
         i.lpFile = path.as_ptr();
         i.lpClass = class.as_ptr();
-        i.nShow = SW_SHOWNORMAL as i32;
+        i.nShow = SW_SHOWNORMAL;
         if ShellExecuteExW(&mut i) != 0 {
             return true;
         }

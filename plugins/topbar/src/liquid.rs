@@ -777,7 +777,7 @@ unsafe fn show_tilted(hwnd: HWND) {
                     let i = (fx as i32).clamp(0, w - 1) as usize;
                     fx += 1.0 / scale;
                     let p = ((a[i] >> 1) & 0x7F7F_7F7F) + ((b[i] >> 1) & 0x7F7F_7F7F);
-                    *o = ((p & 0x00FF_00FF) * fade >> 8 & 0x00FF_00FF) | ((p >> 8 & 0x00FF_00FF) * fade & 0xFF00_FF00);
+                    *o = ((((p & 0x00FF_00FF) * fade) >> 8) & 0x00FF_00FF) | (((p >> 8 & 0x00FF_00FF) * fade) & 0xFF00_FF00);
                 }
             }
             let mut wr: RECT = std::mem::zeroed();

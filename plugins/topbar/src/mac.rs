@@ -454,7 +454,7 @@ pub(crate) unsafe fn tick(hwnd: HWND) {
     let age = AGE.get() + 1;
     AGE.set(age);
     let every = i18n::style::glass_cfg().look as u32;
-    if over && every > 0 && age % every == 0 && HOT.get() == NONE && !fly::any_open() {
+    if over && every > 0 && age.is_multiple_of(every) && HOT.get() == NONE && !fly::any_open() {
         liquid::refresh(hwnd);
         InvalidateRect(hwnd, null(), 0);
     }
@@ -614,11 +614,11 @@ pub(crate) unsafe fn draw_icon(dc: HDC, ic: HICON, x: f32, y: f32, s: f32, dark:
     if dark > 0.01 {
         let k = 1.0 - 0.45 * dark.min(1.0);
         let mut m: ColorMatrix = zeroed();
-        m.m[0 * 5 + 0] = k;
-        m.m[1 * 5 + 1] = k;
-        m.m[2 * 5 + 2] = k;
-        m.m[3 * 5 + 3] = 1.0;
-        m.m[4 * 5 + 4] = 1.0;
+        m.m[0] = k;
+        m.m[6] = k;
+        m.m[12] = k;
+        m.m[18] = 1.0;
+        m.m[24] = 1.0;
         GdipCreateImageAttributes(&mut attrs);
         GdipSetImageAttributesColorMatrix(attrs, ColorAdjustTypeDefault, 1, &m, null(), ColorMatrixFlagsDefault);
     }
