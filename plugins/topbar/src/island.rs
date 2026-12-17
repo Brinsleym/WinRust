@@ -1051,7 +1051,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         }
         WM_TIMER if wp == SNIP_TIMER => {
             KillTimer(h, SNIP_TIMER);
-            PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 0, 0);
+            PostMessageW(BAR.load(Relaxed) as HWND, SNIP, 1, 0); // follow the PrtSc capture preference
             0
         }
         WM_MEDIA => {

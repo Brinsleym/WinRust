@@ -394,13 +394,6 @@ mod tests {
     }
 
     #[test]
-    fn print_screen_starts_with_the_area_in_oxid_unless_told_otherwise() {
-        assert!(prtsc_region_of(0, true)); // Oxid, nothing chosen: the area first
-        assert!(!prtsc_region_of(0, false)); // WinRust's other styles keep the whole screen
-        assert!(prtsc_region_of(1, false) && !prtsc_region_of(2, true)); // the user's choice wins either way
-    }
-
-    #[test]
     fn the_typing_language_in_two_letters() {
         assert_eq!((short_lang("ENG"), short_lang("ARA"), short_lang("en")), ("EN".into(), "AR".into(), "EN".into()));
         assert_eq!((short_lang("中"), short_lang("—"), short_lang("")), ("中".into(), String::new(), String::new()));

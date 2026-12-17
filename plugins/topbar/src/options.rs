@@ -17,17 +17,13 @@ pub(crate) fn opt(o: Opt) -> u32 {
     opt_vals()[o as usize].load(Relaxed)
 }
 
-/// PrtSc lets the user draw the area to copy (or, off, copies the whole screen at once). 1 and 2 are the user's choice;
-/// unset, Oxid starts with the area and WinRust's other styles with the whole screen, as they always did.
+/// PrtSc and the island's Screenshot button share this choice. 1 selects an area, 2 captures the whole screen;
+/// unset defaults to the whole screen, regardless of the selected style.
 pub(crate) fn prtsc_region() -> bool {
-    prtsc_region_of(opt(Opt::PrtScRegion), mac())
+    prtsc_region_of(opt(Opt::PrtScRegion))
 }
-pub(crate) fn prtsc_region_of(set: u32, oxid: bool) -> bool {
-    match set {
-        1 => true,
-        2 => false,
-        _ => oxid,
-    }
+pub(crate) fn prtsc_region_of(set: u32) -> bool {
+    set == 1
 }
 
 pub(crate) fn uncombine() -> bool {
@@ -156,4 +152,17 @@ pub(super) fn lnk_uses(lnk: &std::path::Path) -> u32 {
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_region_is_opt_in_and_style_independent() {
+        assert!(!prtsc_region_of(0)); // the documented default is the whole screen for every style
+        assert!(prtsc_region_of(1));
+        assert!(!prtsc_region_of(2));
+        assert!(!prtsc_region_of(u32::MAX));
+    }
 }
