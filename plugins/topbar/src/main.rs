@@ -864,8 +864,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 island::note(&n.app, &n.text);
             }
             let text = fresh.iter().map(|n| format!("{}\n{}", n.app, n.text)).collect::<Vec<_>>().join("\n\n");
-            if !text.is_empty() && !fly::any_open() {
-                show_tip(text, tip_cx(&bar_layout(hwnd), CLOCK));
+            if !text.is_empty() && !fly::any_open() && show_tip(text, tip_cx(&bar_layout(hwnd), CLOCK)) {
                 SetTimer(hwnd, 6, 6000, None);
             }
         }
@@ -880,8 +879,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         VOLKEY => {
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
             KillTimer(hwnd, 2);
-            show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I));
-            SetTimer(hwnd, 6, 1200, None);
+            if show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I)) {
+                SetTimer(hwnd, 6, 1200, None);
+            }
             InvalidateRect(hwnd, null(), 0);
         }
         WM_DROPFILES => on_drop(hwnd, wp as HDROP),
@@ -958,9 +958,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             add_volume(if (wp >> 16) as i16 > 0 { 2 } else { -2 }); // wheel anywhere on the bar = volume
             press(VOL_I); // the speaker flashes so it is clear what the wheel changed
             KillTimer(hwnd, 2);
-            if !fly::any_open() {
-                show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I)); // and the level shows above it for a moment
-                SetTimer(hwnd, 6, 1200, None);
+            if !fly::any_open() && show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I)) {
+                SetTimer(hwnd, 6, 1200, None); // and the level shows above it for a moment
             }
             InvalidateRect(hwnd, null(), 0);
         }

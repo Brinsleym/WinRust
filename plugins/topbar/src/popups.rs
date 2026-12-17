@@ -411,17 +411,26 @@ pub(super) fn vol_tip() -> String {
     }
 }
 
-/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`.
 /// Where a readout's top goes while the dock is down: right above the notch, or above the screen's bottom edge when
 /// there is no notch either. None while the dock is up: the readout stands over its own symbol.
 pub(crate) fn tip_resting_y(dock_up: bool, notch_top: Option<i32>, screen_h: i32, h: i32, gap: i32) -> Option<i32> {
     (!dock_up).then(|| notch_top.unwrap_or(screen_h) - h - gap)
 }
 
-pub(super) unsafe fn show_tip(s: String, cx: i32) {
+/// Fullscreen / presentation states where raising a desktop-band TOPMOST tooltip would knock an exclusive-fullscreen game out (#723).
+unsafe fn tip_suppressed() -> bool {
+    if FULLSCREEN.load(Relaxed) {
+        return true;
+    }
+    let bar = BAR.load(Relaxed) as HWND;
+    (!bar.is_null() && fullscreen_now(bar)) || quns_fullscreen()
+}
+
+/// Shows `s` in a small rounded popup above the bar, centered on screen x `cx`. Returns false when suppressed or empty.
+pub(super) unsafe fn show_tip(s: String, cx: i32) -> bool {
     let tw = TIPWND.get();
-    if s.is_empty() || tw.is_null() {
-        return;
+    if s.is_empty() || tw.is_null() || tip_suppressed() {
+        return false;
     }
     shot::forget_notice(); // whatever is said now takes a screenshot's notice's place
     let (dc, f) = (GetDC(tw), tip_font());
@@ -443,7 +452,7 @@ pub(super) unsafe fn show_tip(s: String, cx: i32) {
         let y = (cx - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(4)).max(sc(4));
         SetWindowPos(tw, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(tw, null(), 1);
-        return;
+        return true;
     }
     // The dock is down (over an app that fills the screen, or a film): a readout over where its symbol would be hangs
     // in mid-air. It keeps to what is on screen then: the notch, or the screen's edge.
@@ -452,11 +461,12 @@ pub(super) unsafe fn show_tip(s: String, cx: i32) {
     if let Some(y) = tip_resting_y(up, shelf::top(), GetSystemMetrics(SM_CYSCREEN), h, sc(6)) {
         SetWindowPos(tw, HWND_TOPMOST, (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(tw, null(), 1);
-        return;
+        return true;
     }
     let x = (cx - w / 2).min(GetSystemMetrics(SM_CXSCREEN) - w - sc(4)).max(sc(4));
     SetWindowPos(tw, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, null(), 1);
+    true
 }
 
 /// The pointer is still about where the switcher found it: a hand resting on the mouse while typing Alt+Tab nudges it a
@@ -484,5 +494,9 @@ pub(super) unsafe fn hide_tip(bar: HWND) {
     if shot::notice_on() {
         return; // a screenshot's notice stays its time: the pointer may cross the dock on its way to it
     }
-    ShowWindow(TIPWND.get(), SW_HIDE);
+    KillTimer(bar, 6);
+    let tw = TIPWND.get();
+    if !tw.is_null() && IsWindowVisible(tw) != 0 {
+        ShowWindow(tw, SW_HIDE);
+    }
 }

@@ -70,8 +70,9 @@ pub(crate) unsafe fn screenshot_notice(bar: HWND) {
         return notice(bar, n, msg);
     }
     KillTimer(bar, 2);
-    show_tip(msg, GetSystemMetrics(SM_CXSCREEN) / 2);
-    SetTimer(bar, 6, 2500, None); // timer 6 hides the tip
+    if show_tip(msg, GetSystemMetrics(SM_CXSCREEN) / 2) {
+        SetTimer(bar, 6, 2500, None); // timer 6 hides the tip
+    }
 }
 
 thread_local! {
@@ -86,9 +87,10 @@ unsafe fn notice(bar: HWND, name: &str, plain: String) {
     let msg = if can { t!("Снимок скопирован\nНажмите, чтобы изменить его", "Screenshot copied\nClick to edit it").to_string() } else { plain };
     forget_notice();
     hide_tip(bar);
-    show_tip(msg, GetSystemMetrics(SM_CXSCREEN) / 2);
-    NOTICE.set(can.then_some(file));
-    SetTimer(bar, 6, if can { 5000 } else { 2500 }, None); // timer 6 hides the tip
+    if show_tip(msg, GetSystemMetrics(SM_CXSCREEN) / 2) {
+        NOTICE.set(can.then_some(file));
+        SetTimer(bar, 6, if can { 5000 } else { 2500 }, None); // timer 6 hides the tip
+    }
 }
 
 /// The tip on screen is the notice of a picture, and a click opens it.
