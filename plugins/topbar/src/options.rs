@@ -17,6 +17,19 @@ pub(crate) fn opt(o: Opt) -> u32 {
     opt_vals()[o as usize].load(Relaxed)
 }
 
+/// PrtSc lets the user draw the area to copy (or, off, copies the whole screen at once). 1 and 2 are the user's choice;
+/// unset, Oxid starts with the area and WinRust's other styles with the whole screen, as they always did.
+pub(crate) fn prtsc_region() -> bool {
+    prtsc_region_of(opt(Opt::PrtScRegion), mac())
+}
+pub(crate) fn prtsc_region_of(set: u32, oxid: bool) -> bool {
+    match set {
+        1 => true,
+        2 => false,
+        _ => oxid,
+    }
+}
+
 pub(crate) fn uncombine() -> bool {
     opt(Opt::NeverCombine) != 0
 }
@@ -67,8 +80,74 @@ pub(super) fn bump_name(name: &str) {
     uses(&name); // loads the file first
     let mut g = USAGE.lock().unwrap();
     let m = g.as_mut().unwrap();
-    *m.entry(name).or_insert(0) += 1;
+    *m.entry(name.clone()).or_insert(0) += 1;
     let _ = std::fs::write(appdata_file("topbar-usage.txt"), m.iter().map(|(k, n)| format!("{k}\t{n}\n")).collect::<String>());
+    drop(g);
+    stamp(&name);
+    RECENT_GEN.fetch_add(1, Relaxed); // also when the stamp was too fresh to write: the count changed
+}
+
+/// When each app was last used, unix seconds, by the name its launches are counted under (topbar-recent.txt): Start's
+/// recent apps in the macOS style.
+static RECENT: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+/// Goes up whenever a use is counted or stamped: Start orders its list again.
+pub(super) static RECENT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub(super) fn last_used(name: &str) -> u64 {
+    RECENT
+        .lock()
+        .unwrap()
+        .get_or_insert_with(|| std::fs::read_to_string(appdata_file("topbar-recent.txt")).unwrap_or_default().lines().filter_map(|l| l.rsplit_once('\t')).filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?))).collect())
+        .get(name)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// The app called `name` (lower case) was used now. One it was stamped for in the last 20 seconds is left alone, so
+/// going back and forth between two windows does not write a file each time.
+pub(super) fn stamp(name: &str) {
+    let (was, now) = (last_used(name), unix_now()); // loads the file first
+    if name.is_empty() || now.saturating_sub(was) < 20 {
+        return;
+    }
+    let mut g = RECENT.lock().unwrap();
+    let m = g.as_mut().unwrap();
+    m.insert(name.to_string(), now);
+    // the newest 200 are plenty for a list of a dozen
+    if m.len() > 240 {
+        let mut all: Vec<(String, u64)> = m.drain().collect();
+        all.sort_by(|a, b| b.1.cmp(&a.1));
+        all.truncate(200);
+        m.extend(all);
+    }
+    let _ = std::fs::write(appdata_file("topbar-recent.txt"), m.iter().map(|(k, n)| format!("{k}\t{n}\n")).collect::<String>());
+    RECENT_GEN.fetch_add(1, Relaxed);
+}
+
+/// The app in front counts as used now, however it was started (the macOS style's recent apps). Once a second: only
+/// a change of the window in front does any work.
+pub(super) unsafe fn note_front() {
+    thread_local! { static FRONT: Cell<isize> = const { Cell::new(0) }; }
+    if !mac() {
+        return;
+    }
+    let w = GetForegroundWindow();
+    if w.is_null() || FRONT.replace(w as isize) == w as isize {
+        return;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(w, &mut pid);
+    if pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() {
+        return; // the bar's own panels
+    }
+    let exe = exe_of(w);
+    if !exe.is_empty() {
+        stamp(&mac::real_name(&exe, w, "").to_lowercase());
+    }
 }
 
 pub(super) fn lnk_uses(lnk: &std::path::Path) -> u32 {
