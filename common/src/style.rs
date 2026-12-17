@@ -1042,6 +1042,9 @@ pub fn ui_face() -> &'static str {
 /// (`alpha` None). GDI paints alpha 0, so DWM adds the painted colours onto the blur: black stays clear glass, white
 /// text stays white. Undocumented (user32!SetWindowCompositionAttribute) but stable since Windows 10 1803; does nothing
 /// where it is missing.
+///
+/// # Safety
+/// `hwnd` must be a valid, live window handle for the duration of this call.
 pub unsafe fn set_glass(hwnd: windows_sys::Win32::Foundation::HWND, tint: u32, alpha: Option<u8>) {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     #[repr(C)]
