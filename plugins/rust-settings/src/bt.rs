@@ -9,11 +9,12 @@ use windows::{
     Devices::{
         Bluetooth::BluetoothDevice,
         Enumeration::{DeviceInformation, DevicePairingKinds, DevicePairingResultStatus, DeviceUnpairingResultStatus},
-        Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
+        Radios::{Radio, RadioKind, RadioState},
     },
     Foundation::TypedEventHandler,
     core::HSTRING,
 };
+use winrust_common::radios::switch;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dev {
@@ -81,22 +82,17 @@ fn list(paired: bool) -> Vec<Dev> {
 }
 
 /// Windows answers `Ok(DeniedByUser)` and leaves the radio alone when its "let apps control device radios" privacy setting is
-/// off; the switch then has to say so, or the row just stays where it was with nothing explaining it (#30).
+/// off; the switch then has to say so, or the row just stays where it was with nothing explaining it (#933).
 fn denied_note() -> String {
     t!("Windows не разрешает приложениям управлять радио: Параметры → Конфиденциальность → Радиомодули", "Windows does not let apps control radios: Settings → Privacy → Radios", ja: "Windows がアプリによる無線の操作を許可していません: 設定 → プライバシー → 無線", pt: "O Windows não permite que aplicativos controlem os rádios: Configurações → Privacidade → Rádios", zh: "Windows 不允许应用控制无线电：设置 → 隐私 → 无线电收发器", es: "Windows no permite que las aplicaciones controlen las radios: Configuración → Privacidad → Radios", de: "Windows lässt Apps die Funkgeräte nicht steuern: Einstellungen → Datenschutz → Funkgeräte", fr: "Windows n’autorise pas les applications à contrôler les radios : Paramètres → Confidentialité → Radios", tr: "Windows uygulamaların telsizleri denetlemesine izin vermiyor: Ayarlar → Gizlilik → Telsizler", tw: "Windows 不允許應用程式控制無線電：設定 → 隱私權 → 無線電").into()
-}
-
-/// Every `SetStateAsync` of this switch was allowed (false: at least one was refused, so nothing moved).
-fn allowed(results: impl IntoIterator<Item = windows::core::Result<RadioAccessStatus>>) -> bool {
-    results.into_iter().fold(true, |ok, r| ok & r.is_ok_and(|s| s == RadioAccessStatus::Allowed))
 }
 
 /// Switches every radio of that kind (`None`: all radios, which is airplane mode) and re-reads the state.
 pub fn set(kind: Option<RadioKind>, on: bool, done: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
         let state = if on { RadioState::On } else { RadioState::Off };
-        let hit: Vec<_> = radios().into_iter().filter(|r| kind.is_none_or(|k| r.Kind().is_ok_and(|rk| rk == k))).collect();
-        if !hit.is_empty() && !allowed(hit.iter().map(|r| r.SetStateAsync(state).and_then(|a| a.join()))) {
+        let rs = radios();
+        if switch(rs.iter().filter(|r| kind.is_none_or(|k| r.Kind().is_ok_and(|rk| rk == k))), state) == Some(false) {
             with(|s| s.note = denied_note());
         }
         BUSY.store(false, Relaxed);
@@ -112,8 +108,8 @@ pub fn set_airplane(on: bool, done: impl FnOnce() + Send + 'static) {
     // airplane mode: everything off; back from it: Wi-Fi and Bluetooth on (the radios that have a switch of their own)
     std::thread::spawn(move || {
         let state = if on { RadioState::Off } else { RadioState::On };
-        let hit: Vec<_> = radios().into_iter().filter(|r| on || r.Kind().is_ok_and(|k| matches!(k, RadioKind::WiFi | RadioKind::Bluetooth))).collect();
-        if !hit.is_empty() && !allowed(hit.iter().map(|r| r.SetStateAsync(state).and_then(|a| a.join()))) {
+        let rs = radios();
+        if switch(rs.iter().filter(|r| on || r.Kind().is_ok_and(|k| matches!(k, RadioKind::WiFi | RadioKind::Bluetooth))), state) == Some(false) {
             with(|s| s.note = denied_note());
         }
         BUSY.store(false, Relaxed);
@@ -250,26 +246,4 @@ pub fn unpair(id: String, done: impl FnOnce() + Send + 'static) {
 
 pub fn take_note() -> Option<String> {
     with(|s| std::mem::take(&mut s.note)).filter(|n| !n.is_empty())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{RadioAccessStatus, allowed};
-
-    #[test]
-    fn a_refused_radio_is_not_a_switch() {
-        let ok = || Ok(RadioAccessStatus::Allowed);
-        assert!(allowed([ok()]));
-        assert!(allowed([ok(), ok()]));
-        // "let apps control device radios" off: the call succeeds, the radio does not move (#30)
-        assert!(!allowed([Ok(RadioAccessStatus::DeniedByUser)]));
-        assert!(!allowed([Ok(RadioAccessStatus::DeniedBySystem)]));
-        assert!(!allowed([Ok(RadioAccessStatus::Unspecified)]));
-        assert!(!allowed([ok(), Ok(RadioAccessStatus::DeniedByUser)]));
-        assert!(!allowed([Err(windows::core::Error::empty())]));
-        // every radio is still asked, so one refusal does not stop the rest
-        let mut asked = 0;
-        assert!(!allowed(vec![Ok(RadioAccessStatus::DeniedByUser), ok()].into_iter().inspect(|_| asked += 1)));
-        assert_eq!(asked, 2);
-    }
 }
