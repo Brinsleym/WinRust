@@ -190,18 +190,28 @@ fn explorer_is_configured_shell() -> bool {
     shell.is_none_or(|s| s.trim().is_empty() || s.to_ascii_lowercase().trim_matches('"').ends_with("explorer.exe"))
 }
 
+/// Explorer is the shell and its own taskbar is up.
+pub fn explorer_ready() -> bool {
+    explorer_shell() && explorer_tray()
+}
+
+/// Windows starts Explorer as the shell: at sign-in, and again at once when it crashes or is killed (Winlogon restarts it),
+/// unless rs-shell replaces it (ReplaceExplorer) or another shell is configured.
+pub fn explorer_comes() -> bool {
+    crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") != Some(1) && explorer_is_configured_shell()
+}
+
 /// At sign-in Explorer and WinRust start together, and Explorer becomes the shell only if no other desktop (Progman) or
 /// taskbar (Shell_TrayWnd) is there yet: with the bar or the rust-explorer desktop up first, the session had no shell
 /// Explorer at all, and so no Settings (Win+I did nothing or left the desktop black). While Explorer is meant to stay the
 /// shell (ReplaceExplorer off), our windows wait for it. Returns at once in every other case, gives up when no explorer.exe
 /// has appeared within 10 s (it is not coming) and after `max` in any case. True when Explorer is the shell.
 pub fn wait_for_explorer(max: Duration) -> bool {
-    let up = || explorer_shell() && explorer_tray();
-    if up() || crate::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1) || !explorer_is_configured_shell() {
-        return up();
+    if explorer_ready() || !explorer_comes() {
+        return explorer_ready();
     }
     let t = std::time::Instant::now();
-    while !up() {
+    while !explorer_ready() {
         let e = t.elapsed();
         if e >= max || (e >= Duration::from_secs(10) && proc::pids("explorer.exe").is_empty()) {
             return false;
