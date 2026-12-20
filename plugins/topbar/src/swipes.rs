@@ -15,8 +15,9 @@ pub(crate) const VALUES: [&str; 5] = ["ThreeFingerSlideEnabled", "ThreeFingerLef
 /// The ids under which Explorer's settings cache knows `VALUES`, per Windows build that is known: the cache re-reads a value when
 /// told its id (what Settings does after writing one). They differ between builds, so the bar takes the swipes only once the
 /// cache confirms it holds the bar's values under one of these sets.
-pub(crate) const IDS: [[u32; 5]; 1] = [
+pub(crate) const IDS: [[u32; 5]; 2] = [
     [0x0B, 0x0E, 0x10, 0x12, 0x14], // Windows 10 21H2 / 22H2 (twinui 10.0.19041)
+    [0x11, 0x14, 0x16, 0x18, 0x1A], // Windows 11 24H2 / 25H2 (twinui 10.0.26100)
 ];
 
 /// A swipe direction; the index into `Raw::dirs` and the bar's `[Take; 4]`.
