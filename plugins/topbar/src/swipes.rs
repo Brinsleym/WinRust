@@ -9,10 +9,15 @@
 /// Where Windows keeps the touchpad settings (per user).
 pub(crate) const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad";
 
-/// The swipe set, then the custom action of each direction (Left, Up, Right, Down), each with the id under which Explorer's
-/// settings cache knows it: the cache re-reads a value when told its id (what Settings does after writing one).
-pub(crate) const VALUES: [(&str, u32); 5] =
-    [("ThreeFingerSlideEnabled", 0x0B), ("ThreeFingerLeft", 0x0E), ("ThreeFingerUp", 0x10), ("ThreeFingerRight", 0x12), ("ThreeFingerDown", 0x14)];
+/// The swipe set, then the custom action of each direction (Left, Up, Right, Down).
+pub(crate) const VALUES: [&str; 5] = ["ThreeFingerSlideEnabled", "ThreeFingerLeft", "ThreeFingerUp", "ThreeFingerRight", "ThreeFingerDown"];
+
+/// The ids under which Explorer's settings cache knows `VALUES`, per Windows build that is known: the cache re-reads a value when
+/// told its id (what Settings does after writing one). They differ between builds, so the bar takes the swipes only once the
+/// cache confirms it holds the bar's values under one of these sets.
+pub(crate) const IDS: [[u32; 5]; 1] = [
+    [0x0B, 0x0E, 0x10, 0x12, 0x14], // Windows 10 21H2 / 22H2 (twinui 10.0.19041)
+];
 
 /// A swipe direction; the index into `Raw::dirs` and the bar's `[Take; 4]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +112,7 @@ pub(crate) struct Backup {
 /// The backup as text: `name=value` per line (`-` for a missing value), then `settled=0|1`.
 pub(crate) fn encode(b: Backup) -> String {
     let values: String =
-        VALUES.iter().zip(b.user.0).map(|((name, _), v)| format!("{name}={}\n", v.map_or("-".to_string(), |v| v.to_string()))).collect();
+        VALUES.iter().zip(b.user.0).map(|(name, v)| format!("{name}={}\n", v.map_or("-".to_string(), |v| v.to_string()))).collect();
     format!("{values}settled={}\n", u8::from(b.settled))
 }
 
@@ -122,7 +127,7 @@ pub(crate) fn decode(s: &str) -> Option<Backup> {
             settled = Some(match v { "0" => false, "1" => true, _ => return None });
             continue;
         }
-        let i = VALUES.iter().position(|(n, _)| *n == name)?;
+        let i = VALUES.iter().position(|n| *n == name)?;
         out[i] = if v == "-" { None } else { Some(v.parse().ok()?) };
         seen[i] = true;
     }
