@@ -33,10 +33,13 @@ const QUIET_MS: u64 = 250;
 const LIFT_TIMER: usize = 0x5450; // on the bar, with a procedure of its own
 
 /// Explorer's settings cache, reached as a service of the immersive shell: what Settings calls after writing a touchpad value.
-/// Its first method re-reads one value by id (swipes::VALUES) and tells the shell's parts that it changed.
+/// Its first method re-reads one value by id (swipes::IDS) and tells the shell's parts that it changed; its third reads the value
+/// it holds.
 #[windows::core::interface("4214f6fa-eb36-4e2f-9ca2-23fdc1832df7")]
 unsafe trait IShellSettingsCache: windows::core::IUnknown {
     fn setting_changed(&self, id: u32) -> windows::core::HRESULT;
+    fn unused(&self) -> windows::core::HRESULT; // not called: holds the second method's place
+    fn value(&self, id: u32, out: *mut u32) -> windows::core::HRESULT;
 }
 const CLSID_IMMERSIVE_SHELL: windows::core::GUID = windows::core::GUID::from_u128(0xc2f03a33_21f5_47fa_b4bb_156362a2f239);
 const SID_SETTINGS_CACHE: windows::core::GUID = windows::core::GUID::from_u128(0x53660488_8855_460b_a9ab_5cfc6b5012ca);
@@ -80,11 +83,11 @@ fn save_backup(user: Raw, settled: bool) -> bool {
 }
 
 fn read_windows() -> Raw {
-    Raw(swipes::VALUES.map(|(name, _)| i18n::reg::get_dword(swipes::KEY, name)))
+    Raw(swipes::VALUES.map(|name| i18n::reg::get_dword(swipes::KEY, name)))
 }
 
 fn write_windows(r: Raw) -> bool {
-    swipes::VALUES.iter().zip(r.0).fold(true, |ok, ((name, _), v)| {
+    swipes::VALUES.iter().zip(r.0).fold(true, |ok, (name, v)| {
         ok & match v {
             Some(v) => i18n::reg::set_dword(swipes::KEY, name, v),
             None => i18n::reg::delete_value(swipes::KEY, name),
@@ -92,29 +95,55 @@ fn write_windows(r: Raw) -> bool {
     })
 }
 
-/// Explorer's settings cache re-reads each swipe value (what Settings does after writing one), so a change applies at once.
-/// Immersive Shell runs as the interactive user (its AppID's RunAs), so this reaches the user's Explorer from an elevated bar
-/// too. false = not reached (no Explorer): it reads the values when it starts.
-unsafe fn notify_explorer() -> bool {
+/// Explorer's settings cache. Immersive Shell runs as the interactive user (its AppID's RunAs), so this reaches the user's
+/// Explorer from an elevated bar too. None: no Explorer (it reads the values when it starts).
+unsafe fn settings_cache() -> Option<IShellSettingsCache> {
     use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider};
-    let cache = CoCreateInstance::<_, IServiceProvider>(&CLSID_IMMERSIVE_SHELL, None, CLSCTX_LOCAL_SERVER)
-        .and_then(|sp| sp.QueryService::<IShellSettingsCache>(&SID_SETTINGS_CACHE));
-    let Ok(cache) = cache else { return false };
-    swipes::VALUES.iter().fold(true, |ok, &(_, id)| ok & cache.setting_changed(id).is_ok())
+    CoCreateInstance::<_, IServiceProvider>(&CLSID_IMMERSIVE_SHELL, None, CLSCTX_LOCAL_SERVER)
+        .and_then(|sp| sp.QueryService::<IShellSettingsCache>(&SID_SETTINGS_CACHE))
+        .ok()
 }
 
-/// Windows gets the bar's values `w`. The user's are in the backup first, marked unsettled until all five values are written, so
-/// a run killed at any point leaves a way back (swipes::recover). false: no backup, or a write failed.
-unsafe fn take_over(user: Raw, w: Raw) -> bool {
-    if read_windows() == w {
-        return save_backup(user, true);
+/// The cache re-reads the five values under one set of ids (what Settings does after writing one), so a change applies at once.
+/// A set that is not this build's makes it re-read settings that did not change.
+unsafe fn reread(cache: &IShellSettingsCache, ids: [u32; 5]) {
+    for id in ids {
+        let _ = cache.setting_changed(id);
     }
+}
+
+/// The cache holds exactly `w` under `ids`.
+unsafe fn holds(cache: &IShellSettingsCache, ids: [u32; 5], w: Raw) -> bool {
+    ids.iter().zip(w.0).all(|(&id, want)| {
+        let mut v = 0;
+        cache.value(id, &mut v).is_ok() && Some(v) == want
+    })
+}
+
+/// Tells Explorer the values changed, under every known set of ids (this build's is among them, if it is known).
+unsafe fn tell_explorer() {
+    if let Some(cache) = settings_cache() {
+        for ids in swipes::IDS {
+            reread(&cache, ids);
+        }
+    }
+}
+
+/// Windows gets the bar's values `w`, and Explorer must confirm it holds them: on a build whose ids are not known it would go on
+/// doing the swipes itself, next to the bar. The user's values are in the backup first, marked unsettled until all is done, so a
+/// run killed at any point leaves a way back (swipes::recover). false: no backup, a failed write, or Explorer did not confirm.
+unsafe fn take_over(user: Raw, w: Raw) -> bool {
     if !save_backup(user, false) {
         return false;
     }
-    let ok = write_windows(w);
-    notify_explorer(); // also after a failed write: Explorer must not keep a value it no longer has
-    ok && save_backup(user, true)
+    if read_windows() != w && !write_windows(w) {
+        return false;
+    }
+    let Some(cache) = settings_cache() else { return false };
+    swipes::IDS.into_iter().any(|ids| {
+        reread(&cache, ids);
+        holds(&cache, ids, w)
+    }) && save_backup(user, true)
 }
 
 /// Windows gets the user's values back. The backup stays (unsettled) until they are all written, so a run killed half-way, or a
@@ -123,7 +152,7 @@ unsafe fn put_back(user: Raw) {
     if read_windows() != user {
         save_backup(user, false);
         let ok = write_windows(user);
-        notify_explorer();
+        tell_explorer();
         if !ok {
             return;
         }
@@ -373,31 +402,9 @@ unsafe fn act(a: Act) {
 mod live {
     //! `cargo test -p topbar --bin topbar live_swipe_setting -- --ignored --nocapture --test-threads=1`
     //! Drives the real registry values, backup file and Explorer's settings cache through each way the bar can stop, without
-    //! starting a bar. Puts the user's values and backup file back afterwards, also after a failure.
+    //! starting a bar, and checks what Explorer's cache holds after each. Puts the user's values and backup file back afterwards,
+    //! also after a failure. Refuses to run next to a running bar, which would take each of its writes for the user's choice.
     use super::*;
-    use windows::core::Interface;
-
-    /// What Explorer assumes for a missing value (the "switch apps and show desktop" set).
-    const EXPLORER_DEFAULTS: [u32; 5] = [1, 1, 2, 1, 3];
-
-    /// Explorer's cached values (the cache's GetValue, its third method).
-    unsafe fn explorer() -> [u32; 5] {
-        use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider};
-        let cache = CoCreateInstance::<_, IServiceProvider>(&CLSID_IMMERSIVE_SHELL, None, CLSCTX_LOCAL_SERVER)
-            .and_then(|sp| sp.QueryService::<IShellSettingsCache>(&SID_SETTINGS_CACHE))
-            .expect("Explorer's settings cache");
-        let get: unsafe extern "system" fn(*mut core::ffi::c_void, u32, *mut u32) -> windows::core::HRESULT =
-            std::mem::transmute(*(*(cache.as_raw() as *const *const usize)).add(5));
-        swipes::VALUES.map(|(_, id)| {
-            let mut v = 0;
-            get(cache.as_raw(), id, &mut v).ok().expect("GetValue");
-            v
-        })
-    }
-
-    fn effective(r: Raw) -> [u32; 5] {
-        std::array::from_fn(|i| r.0[i].unwrap_or(EXPLORER_DEFAULTS[i]))
-    }
 
     /// Puts the machine back as the test found it.
     struct Keep(Raw, Option<String>);
@@ -408,36 +415,56 @@ mod live {
                 Some(text) => { let _ = std::fs::write(backup_file(), text); }
                 None => { let _ = std::fs::remove_file(backup_file()); }
             }
-            unsafe { notify_explorer(); }
+            unsafe { tell_explorer(); }
         }
     }
 
-    /// Windows' values, the backup file and Explorer's cache all hold the user's setting again.
-    unsafe fn given_back(user: Raw, what: &str) {
-        assert_eq!(read_windows(), user, "{what}: registry");
-        assert!(!backup_file().exists(), "{what}: backup file left");
-        assert_eq!(explorer(), effective(user), "{what}: Explorer's cache");
-        println!("ok  {what}");
+    /// What Explorer's cache holds under `ids`.
+    unsafe fn cached(cache: &IShellSettingsCache, ids: [u32; 5]) -> [Option<u32>; 5] {
+        ids.map(|id| {
+            let mut v = 0;
+            cache.value(id, &mut v).is_ok().then_some(v)
+        })
     }
 
     #[test]
     #[ignore = "changes the user's touchpad swipe setting for a moment, and tells Explorer"]
     fn live_swipe_setting() {
         unsafe {
+            assert!(FindWindowW(wide("topbar").as_ptr(), null()).is_null(), "close the bar first: it would take the test's values for yours");
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
             let _keep = Keep(read_windows(), std::fs::read_to_string(backup_file()).ok());
-            let user = Raw::default(); // Windows' default: switch apps and show desktop
+            let cache = settings_cache().expect("Explorer's settings cache");
+            // Windows' default set, written out: Explorer's cache must then hold exactly these values
+            let user = Raw([Some(1), Some(1), Some(2), Some(1), Some(3)]);
             assert!(write_windows(user));
             let _ = std::fs::remove_file(backup_file());
             let w = swipes::plan(user).windows.unwrap();
             let half = |from: Raw, to: Raw| Raw([to.0[0], to.0[1], from.0[2], from.0[3], from.0[4]]); // killed after two writes
 
+            if !take_over(user, w) {
+                // a build whose ids are not known: the bar must leave the swipes to Windows, with the user's values in place
+                put_back(user);
+                assert_eq!(read_windows(), user, "registry");
+                assert!(!backup_file().exists(), "backup file left");
+                for ids in swipes::IDS {
+                    println!("    known ids {ids:x?}: Explorer holds {:?}", cached(&cache, ids));
+                }
+                println!("ok  this Windows build's ids are not known: Explorer did not confirm, so the bar leaves the swipes to Windows");
+                return;
+            }
+            let ids = swipes::IDS.into_iter().find(|&ids| holds(&cache, ids, w)).unwrap();
+            let given_back = |user: Raw, what: &str| {
+                assert_eq!(read_windows(), user, "{what}: registry");
+                assert!(!backup_file().exists(), "{what}: backup file left");
+                assert!(holds(&cache, ids, user), "{what}: Explorer's cache holds {:?}", cached(&cache, ids));
+                println!("ok  {what}");
+            };
+
             // the bar takes over: Explorer's cache has the directions on "Nothing" at once
-            assert!(take_over(user, w));
             assert_eq!(read_windows(), w);
             assert_eq!(saved_backup(), Some(Backup { user, settled: true }));
-            assert_eq!(explorer(), effective(w));
-            println!("ok  take over: Explorer's cache {:?}", explorer());
+            println!("ok  take over: ids {ids:x?}, Explorer's cache {:?}", cached(&cache, ids));
 
             // stops cleanly (WM_DESTROY)
             give_back();
@@ -471,7 +498,8 @@ mod live {
             // killed, and the user picked another set in Settings before the bar ran again: their choice stays
             assert!(take_over(user, w));
             let chosen = Raw([Some(2), w.0[1], w.0[2], w.0[3], w.0[4]]); // Settings writes the set only
-            assert!(write_windows(chosen) && notify_explorer()); // what Settings does
+            assert!(write_windows(chosen));
+            reread(&cache, ids); // what Settings does
             give_back();
             given_back(chosen, "killed, user changed Settings, then --restore");
 
