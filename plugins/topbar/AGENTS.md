@@ -65,11 +65,11 @@ The taskbar replacement. `main.rs` holds types, shared state, the window procedu
 | `snip.rs` | which capture hotkey the bar takes for itself |
 | `start_pins.rs` | Start menu Pinned Start Apps and Pinned Groups: pure data model, persistence, and drop-zone math (tested on the host). |
 | `status.rs` | volume, battery, network and other status readings |
-| `swipes.rs` | Windows' own three-finger swipe setting and the directions the bar takes over from Explorer; the backup file format (pure, tested). |
+| `swipes.rs` | Windows' own three-finger swipe setting and the directions the bar takes over from Explorer; the backup file and how a run that was killed is recovered (pure, tested). |
 | `switcher.rs` | the Alt+Tab grid. |
 | `taskbar.rs` | hiding the stock Windows taskbar and bringing it back. |
 | `thumbs.rs` | window cards with live DWM previews: the Alt+Tab grid and the previews above an app button (#92). |
-| `touchpad.rs` | the swipes taken over from Explorer: while the bar runs it sets those directions to "Nothing" in Windows' setting and tells Explorer (its settings cache, as Settings does), the user's values come back on exit / `--restore`; Raw Input, frames, acting on a swipe. |
+| `touchpad.rs` | the swipes taken over from Explorer: while the bar runs it sets those directions to "Nothing" in Windows' setting and tells Explorer (its settings cache, as Settings does), the user's values come back on exit / `--restore`; Raw Input, frames, acting on a swipe. `live_swipe_setting` (ignored) tests the kill and restore paths against the real registry and Explorer. |
 | `tray.rs` | the tray host and its icons |
 | `tray_icon.rs` | The rule for a tray icon update (NIF_ICON), kept free of Windows types so it can be tested on any host. |
 | `widgets.rs` | widgets: the built-in processor and memory ones (#205) and the mods'. The `widget` blocks of the mods run in r |

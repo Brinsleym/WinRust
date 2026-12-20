@@ -96,22 +96,48 @@ pub(crate) fn plan(user: Raw) -> Plan {
     Plan { take, windows: Some(Raw(windows)) }
 }
 
-/// The user's values as the backup file holds them: `name=value` per line, `-` for a missing value.
-pub(crate) fn encode(r: Raw) -> String {
-    VALUES.iter().zip(r.0).map(|((name, _), v)| format!("{name}={}\n", v.map_or("-".to_string(), |v| v.to_string()))).collect()
+/// The backup file: the user's values, and whether Windows is known to hold exactly the bar's (`settled`). It is not settled
+/// while a write is under way, either way: a run killed then may have left a mix of the two, which is nobody's setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Backup {
+    pub user: Raw,
+    pub settled: bool,
+}
+
+/// The backup as text: `name=value` per line (`-` for a missing value), then `settled=0|1`.
+pub(crate) fn encode(b: Backup) -> String {
+    let values: String =
+        VALUES.iter().zip(b.user.0).map(|((name, _), v)| format!("{name}={}\n", v.map_or("-".to_string(), |v| v.to_string()))).collect();
+    format!("{values}settled={}\n", u8::from(b.settled))
 }
 
 /// Reads `encode`'s text back; None when it is not complete (a broken file is not taken for the user's setting).
-pub(crate) fn decode(s: &str) -> Option<Raw> {
+pub(crate) fn decode(s: &str) -> Option<Backup> {
     let mut out = [None; 5];
     let mut seen = [false; 5];
+    let mut settled = None;
     for line in s.lines() {
         let (name, v) = line.trim().split_once('=')?;
+        if name == "settled" {
+            settled = Some(match v { "0" => false, "1" => true, _ => return None });
+            continue;
+        }
         let i = VALUES.iter().position(|(n, _)| *n == name)?;
         out[i] = if v == "-" { None } else { Some(v.parse().ok()?) };
         seen[i] = true;
     }
-    seen.iter().all(|&s| s).then_some(Raw(out))
+    let settled = settled?;
+    seen.iter().all(|&s| s).then_some(Backup { user: Raw(out), settled })
+}
+
+/// The user's setting, from the backup a run left behind (if any) and the values Windows holds now. They are the backup's when the
+/// run was writing (Windows may hold a mix) or when Windows still holds exactly the bar's values; otherwise the user chose a new
+/// setting in Settings since, and Windows holds it.
+pub(crate) fn recover(backup: Option<Backup>, now: Raw) -> Raw {
+    match backup {
+        Some(b) if !b.settled || plan(b.user).windows == Some(now) => b.user,
+        _ => now,
+    }
 }
 
 #[cfg(test)]
@@ -165,13 +191,40 @@ mod tests {
 
     #[test]
     fn backup_round_trips_and_rejects_broken_files() {
-        for r in [Raw::default(), Raw([Some(1), None, Some(2), None, Some(3)]), Raw([Some(0xFFFF), Some(0), Some(1), Some(2), Some(4)])] {
-            assert_eq!(decode(&encode(r)), Some(r));
+        for user in [Raw::default(), Raw([Some(1), None, Some(2), None, Some(3)]), Raw([Some(0xFFFF), Some(0), Some(1), Some(2), Some(4)])] {
+            for settled in [false, true] {
+                let b = Backup { user, settled };
+                assert_eq!(decode(&encode(b)), Some(b));
+            }
         }
-        assert_eq!(encode(Raw([Some(1), None, None, None, None])).lines().next(), Some("ThreeFingerSlideEnabled=1"));
+        let text = encode(Backup { user: Raw([Some(1), None, None, None, None]), settled: true });
+        assert_eq!(text.lines().next(), Some("ThreeFingerSlideEnabled=1"));
+        assert_eq!(text.lines().last(), Some("settled=1"));
         assert_eq!(decode(""), None);
-        assert_eq!(decode("ThreeFingerSlideEnabled=1\n"), None); // incomplete
-        assert_eq!(decode(&encode(Raw::default()).replace("Left=-", "Left=x")), None);
-        assert_eq!(decode(&encode(Raw::default()).replace("ThreeFingerLeft", "Other")), None);
+        assert_eq!(decode("ThreeFingerSlideEnabled=1\nsettled=1\n"), None); // values missing
+        assert_eq!(decode(&text.replace("settled=1\n", "")), None); // cut off before the state
+        assert_eq!(decode(&text.replace("settled=1", "settled=2")), None);
+        assert_eq!(decode(&text.replace("Left=-", "Left=x")), None);
+        assert_eq!(decode(&text.replace("ThreeFingerLeft", "Other")), None);
+    }
+
+    #[test]
+    fn recovery_after_a_run_that_did_not_stop_cleanly() {
+        let user = Raw([Some(1), None, None, None, None]);
+        let ours = plan(user).windows.unwrap();
+        let mix = Raw([ours.0[0], ours.0[1], None, None, None]); // killed after two of five writes
+        let chosen = Raw([Some(2), None, None, None, None]); // picked in Settings while the bar was down
+        // no backup: what Windows holds is the user's
+        assert_eq!(recover(None, chosen), chosen);
+        // killed while running: Windows holds the bar's values, the backup the user's
+        assert_eq!(recover(Some(Backup { user, settled: true }), ours), user);
+        // the user changed the setting since: that is their setting, the stale backup is not
+        assert_eq!(recover(Some(Backup { user, settled: true }), chosen), chosen);
+        // killed half-way through a write (taking over or giving back): the backup is the user's setting, whatever the mix
+        assert_eq!(recover(Some(Backup { user, settled: false }), mix), user);
+        assert_eq!(recover(Some(Backup { user, settled: false }), ours), user);
+        assert_eq!(recover(Some(Backup { user, settled: false }), user), user);
+        // recovering twice gives the same answer (a killed --restore is run again)
+        assert_eq!(recover(Some(Backup { user, settled: true }), user), user);
     }
 }

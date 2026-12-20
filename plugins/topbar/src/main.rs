@@ -1462,11 +1462,6 @@ fn main() {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             std::process::exit(if activate_here(id) { 0 } else { 1 }); // the exit code tells whether the app started
         }
-        // `topbar --swipes-notify`: the elevated bar's helper with the user's token, tells Explorer the swipe setting changed
-        if std::env::args().any(|a| a == "--swipes-notify") {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            std::process::exit(if touchpad::notify_here() { 0 } else { 1 });
-        }
         if std::env::args().any(|a| a == "--restore") {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             touchpad::give_back(); // a killed bar left Windows' touchpad swipes handed to nobody
