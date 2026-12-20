@@ -89,11 +89,11 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `startup.rs` | process startup, CLI modes (`--restore`, `--shot`, `--clip`, `--preview`), and main message loop. |
 | `start_program.rs` | the program that Start and the Win key open instead of our Start (a setting). |
 | `status/` | volume, battery, network and other status readings |
-| `swipes.rs` | Windows' own three-finger swipe setting and the directions the bar takes over from Explorer; the backup file format (pure, tested). |
+| `swipes.rs` | Windows' own three-finger swipe setting and the directions the bar takes over from Explorer; the backup file and how a run that was killed is recovered (pure, tested). |
 | `switcher.rs` | the Alt+Tab grid. |
 | `taskbar.rs` | hiding the stock Windows taskbar and bringing it back. |
 | `thumbs/` | window cards with live DWM previews for Alt+Tab and app-button hover (#92) (`mod.rs`, `cards.rs`, `icons.rs`, `preview_click.rs`, `preview_draw.rs`, `preview_state.rs`, `preview_wnd.rs`, `thumbs_tests.rs`). |
-| `touchpad.rs` | the swipes taken over from Explorer: while the bar runs it sets those directions to "Nothing" in Windows' setting and tells Explorer (its settings cache, as Settings does), the user's values come back on exit / `--restore`; Raw Input, frames, acting on a swipe. |
+| `touchpad.rs` | the swipes taken over from Explorer: while the bar runs it sets those directions to "Nothing" in Windows' setting and tells Explorer (its settings cache, as Settings does), the user's values come back on exit / `--restore`; Raw Input, frames, acting on a swipe. `live_swipe_setting` (ignored) tests the kill and restore paths against the real registry and Explorer. |
 | `tray/hover.rs` | tray icon hover tooltip state and delayed refresh. |
 | `tray/mod.rs` | the tray host window lifecycle and Explorer watcher (`msg`, `proc`, `order`, `hover` submodules). |
 | `tray/msg.rs` | `Shell_NotifyIcon` tray icon message parsing and updates. |
