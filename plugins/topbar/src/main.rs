@@ -1162,7 +1162,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         SNIP if wp == 8 => clip::pin::global(lp as usize),
         SNIP if wp == 9 => say(hwnd, t!("Нет изображения или текста", "No image or text in the clipboard", ja: "クリップボードに画像もテキストもありません", pt: "Não há imagem nem texto na área de transferência", zh: "剪贴板中没有可贴出的图片或文字", cs: "Ve schránce není obrázek ani text", es: "No hay imágenes ni texto en el portapapeles", de: "Kein Bild oder Text in der Zwischenablage", fr: "Aucune image ni aucun texte dans le presse-papiers", tr: "Panoda görüntü veya metin yok", tw: "剪貼簿中沒有圖片或文字", ko: "클립보드에 이미지나 텍스트가 없습니다").into()),
-        SNIP if wp == 10 => say(hwnd, t!("Вернуть мышь можно в настройках снимков", "Restore mouse input in Screenshots settings", ja: "スクリーンショット設定でマウス操作を元に戻せます", pt: "Reative o mouse nas configurações de captura de tela", zh: "可在截图设置中恢复贴图的鼠标操作", cs: "Ovládání myší obnovíte v nastavení snímků obrazovky", es: "Restablece el uso del ratón en los ajustes de capturas de pantalla", de: "Maussteuerung in den Screenshot-Einstellungen wieder aktivieren", fr: "Réactivez la souris dans les paramètres des captures d’écran", tr: "Ekran görüntüsü ayarlarından fare girişini geri yükleyin", tw: "可在螢幕擷取設定中恢復滑鼠操作", ko: "스크린샷 설정에서 마우스 입력을 복원하세요").into()),
+        SNIP if wp == 10 => say(hwnd, t!("Вернуть мышь можно в настройках снимков", "Restore mouse input in Screenshots settings", ja: "スクリーンショット設定でマウス操作を元に戻せます", pt: "Reative o mouse nas configurações de captura de tela", zh: "可在截图设置中恢复贴图的鼠标操作", cs: "Ovládání myší obnovíte v nastavení snímků obrazovky", es: "Restablece el uso del ratón en los ajustes de capturas de pantalla", de: "Maussteuerung in den Screenshot-Einstellungen wieder aktivieren", fr: "Réactivez la souris dans les paramètres des captures d’écran", tr: "Ekran görüntüsü ayarlarından fare girişini geri yükleyin", tw: "可在螢幕擷取設定中還原滑鼠操作", ko: "스크린샷 설정에서 마우스 입력을 복원하세요").into()),
         SNIP if wp == 11 => clip::hint::show(hwnd, lp != 0),
         SNIP if wp == 1 && !prtsc_region() => screenshot_notice(hwnd, false),
         SNIP if wp == 3 => screenshot_notice(hwnd, true), // Alt: the window in front
@@ -1208,6 +1208,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             hide_taskbar_if_shown();
             desk_icons::ensure();
             if work_area_drifted() && may_fix_drift() { fix_work_area_drift(hwnd); }
+            if wp == 1 { keep_maximized_clear_of_bar(GetForegroundWindow()); }
             refresh_status();
             note_front();
             argus::poll(hwnd); // an Argus readings strip is taken over, followed, or given back here
@@ -1567,7 +1568,7 @@ fn main() {
                 fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "bt" => fly::Kind::Bt, _ => fly::Kind::Quick });
             }
             let mut msg: MSG = zeroed();
-            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            while winrust_common::msg::next(&mut msg) {
                 if fly::start_admin_key(&msg) { continue; }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -1690,7 +1691,7 @@ fn main() {
             // GetMessageW on this thread, so swapping here never delivers a key twice.
             SetTimer(null_mut(), 0, 30_000, None);
             let mut m: MSG = zeroed();
-            while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            while winrust_common::msg::next(&mut m) {
                 if m.message == WM_TIMER {
                     if !REMOTE_FG.load(Relaxed) {
                         let new = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), GetModuleHandleW(null()), 0);
@@ -1705,7 +1706,7 @@ fn main() {
             }
         });
         let mut m: MSG = zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        while winrust_common::msg::next(&mut m) {
             if fly::start_admin_key(&m) { continue; }
             TranslateMessage(&m);
             DispatchMessageW(&m);
@@ -2012,6 +2013,24 @@ mod tests {
         assert!(eq(super::maximized_rect(was_left, left_bar, want, 8, 8, false), RECT { left: -8, top: -8, right: 1928, bottom: 1040 }));
     }
 
+    #[test]
+    fn trims_visible_top_overlap_without_removing_invisible_resize_border() {
+        let screen = [0, 0, 1920, 1080];
+        let work = [0, 60, 1920, 1080];
+        let outer = [-9, -9, 1929, 1089];
+        let fitted = [-9, 51, 1929, 1089];
+        assert_eq!(super::trim_reserved_edges(outer, screen, screen, work), fitted);
+        assert_eq!(super::trim_reserved_edges(fitted, work, screen, work), fitted);
+        assert_eq!(super::trim_reserved_edges(outer, screen, screen, screen), outer);
+    }
+
+    #[test]
+    fn trims_only_reserved_edges_on_a_secondary_monitor() {
+        let screen = [-1920, -300, 0, 780];
+        let work = [-1920, -300, 0, 732];
+        let outer = [-1929, -309, 9, 789];
+        assert_eq!(super::trim_reserved_edges(outer, screen, screen, work), [-1929, -309, 9, 741]);
+    }
     #[test]
     fn frame_overhang_respects_borderless_and_custom_inset_windows() {
         use windows_sys::Win32::Foundation::RECT;
