@@ -146,6 +146,13 @@ pub(crate) fn recover(backup: Option<Backup>, now: Raw) -> Raw {
     }
 }
 
+/// Whether the bar takes its part anew after Explorer's cache re-read a value: the values Windows holds `now` are not the ones the
+/// bar wrote last (`written`), so the user picked them in Settings. Never once the bar has given the swipes back (`stopped`):
+/// Explorer's notice of the user's values coming back must not be taken for such a choice.
+pub(crate) fn takes_anew(stopped: bool, written: Option<Raw>, now: Raw) -> bool {
+    !stopped && Some(now) != written && (written.is_some() || plan(now).windows.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +200,23 @@ mod tests {
         // after the bar wrote its values, reading them back as "the user's" takes nothing more
         let p = plan(Raw::default());
         assert_eq!(plan(p.windows.unwrap()), Plan::default());
+    }
+
+    #[test]
+    fn a_change_in_settings_is_taken_only_while_the_bar_runs() {
+        let user = Raw::default();
+        let ours = plan(user).windows;
+        let chosen = Raw([Some(2), None, None, None, None]);
+        // running: the bar's own write coming back is nothing new, a choice in Settings is
+        assert!(!takes_anew(false, ours, ours.unwrap()));
+        assert!(takes_anew(false, ours, chosen));
+        // running, but the user's set left nothing to take: only a set with something in it is taken
+        assert!(!takes_anew(false, None, Raw([Some(0), None, None, None, None])));
+        assert!(takes_anew(false, None, chosen));
+        // stopped: the user's values are back (nothing is written any more), and nothing is taken again
+        assert!(!takes_anew(true, None, user));
+        assert!(!takes_anew(true, None, chosen));
+        assert!(!takes_anew(true, ours, chosen));
     }
 
     #[test]
