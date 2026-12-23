@@ -281,6 +281,41 @@ unsafe extern "system" fn menu_pick_tick(bar: HWND, _: u32, _: usize, _: u32) {
     refresh_lang();
 }
 
+/// The open picker: its window, the input methods of its rows, and the bar's own one its mark last followed.
+struct Picker {
+    window: HWND,
+    rows: Vec<Choice>,
+    seen: Choice,
+}
+
+thread_local! {
+    static PICKER: RefCell<Option<Picker>> = const { RefCell::new(None) };
+}
+
+/// The row to mark once the input method went from `seen` to `now`; none while it did not change or has no row.
+fn row_to_mark<T: PartialEq>(rows: &[T], seen: &T, now: &T) -> Option<usize> {
+    if seen == now { None } else { rows.iter().position(|row| row == now) }
+}
+
+/// The open picker has the keyboard, so Win+Space and Alt+Shift switch the bar's own thread: its mark follows that one.
+unsafe fn follow_in_picker() {
+    PICKER.with_borrow_mut(|open| {
+        let Some(picker) = open else { return };
+        if !fly::is_open(fly::Kind::Menu) || fly::current_hwnd() != Some(picker.window) {
+            *open = None;
+            return;
+        }
+        let layout = GetKeyboardLayout(0);
+        let tip = profile::active(layout);
+        // a row without a text service stands for the layout alone
+        let now = if picker.rows.contains(&(layout, tip)) { (layout, tip) } else { (layout, None) };
+        if let Some(row) = row_to_mark(&picker.rows, &picker.seen, &now) {
+            picker.seen = now;
+            fly::mark_menu(row);
+        }
+    });
+}
+
 /// The input language picker above the language button.
 pub(crate) unsafe fn lang_menu(bar: HWND) {
     picker(tip_cx(&bar_layout(bar), LANG), bar);
@@ -294,6 +329,7 @@ pub(crate) unsafe fn picker(cx: i32, bar: HWND) {
     let mut items: Vec<fly::MItem> = list.iter().map(|&k| picker_row(k, several(k.0)).on(k == cur)).collect();
     items.push(fly::MItem::new(t!("Параметры клавиатуры", "Keyboard settings", ja: "キーボード設定", pt: "Configurações do teclado", zh: "键盘设置", es: "Configuración del teclado", fr: "Paramètres du clavier", tw: "鍵盤設定", uk: "Параметри клавіатури")).sep());
     let head = (null_mut(), "\u{E775}", t!("Язык ввода", "Input language", ja: "入力言語", pt: "Idioma de entrada", zh: "输入语言", es: "Idioma de entrada", de: "Eingabesprache", fr: "Langue de saisie", tr: "Giriş dili", tw: "輸入語言", uk: "Мова вводу").to_string(), t!("Win+Пробел — следующий", "Win+Space — next one", ja: "Win+Space — 次の言語", pt: "Win+Espaço — o próximo", zh: "Win+Space — 下一个", es: "Win+Espacio — el siguiente", de: "Win+Leertaste — nächste", fr: "Win+Espace — suivante", tr: "Win+Space - sonraki dil", tw: "Win+Space — 下一個", uk: "Win+Пробіл — наступна").to_string());
+    let (rows, seen) = (list.clone(), choices(true).1);
     fly::menu(cx, Some(head), items, move |i| match list.get(i) {
         Some(&k) => queue_menu_pick(bar, target, k),
         None if winrust_common::settings::explorer_shell() => open(&wide("ms-settings:keyboard-advanced")),
@@ -301,6 +337,7 @@ pub(crate) unsafe fn picker(cx: i32, bar: HWND) {
         // input languages dialog needs no shell
         None => { let _ = Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "input.dll,,{C07337D3-DB2C-4D0B-9A93-B722A6C106E2}"]).spawn(); }
     });
+    PICKER.set(fly::current_hwnd().map(|window| Picker { window, rows, seen }));
 }
 
 /// The window in front is one of the bar's own (Start, a flyout).
@@ -471,6 +508,7 @@ pub(crate) unsafe fn refresh_lang() {
 
 pub(crate) unsafe fn lang_ready(bar: HWND) {
     LANG_BUSY.store(false, Relaxed);
+    follow_in_picker();
     let Some(result) = LANG_RESULT.lock().unwrap().take() else {
         refresh_lang();
         return;
@@ -576,4 +614,13 @@ fn a_layout_retry_is_cancelled_when_the_editor_changed() {
     assert_eq!(lang_retry(10, 20, 5, 5), Done, "the layout changed: nothing to retry");
     assert_eq!(lang_retry(10, 10, 5, 9), Cancel, "another window is in front: do not retry into it");
     assert_eq!(lang_retry(10, 10, 5, 5), Retry, "same window, same layout: retry");
+}
+
+#[test]
+fn the_open_picker_marks_the_input_method_switched_to() {
+    let rows = ["pinyin", "us"];
+    assert_eq!(row_to_mark(&rows, &"pinyin", &"us"), Some(1));
+    assert_eq!(row_to_mark(&rows, &"us", &"pinyin"), Some(0));
+    assert_eq!(row_to_mark(&rows, &"us", &"us"), None, "nothing was switched: the mark stays");
+    assert_eq!(row_to_mark(&rows, &"us", &"french"), None, "added after the menu opened: it has no row");
 }

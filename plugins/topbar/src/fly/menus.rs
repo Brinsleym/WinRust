@@ -75,6 +75,12 @@ pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items:
     toggle(Kind::Menu);
 }
 
+/// Moves the mark of the current choice in the open menu to row `on`.
+pub fn mark_menu(on: usize) {
+    MITEMS.with_borrow_mut(|items| items.iter_mut().enumerate().for_each(|(i, it)| it.on = i == on));
+    unsafe { invalidate() };
+}
+
 pub(super) fn pick_menu(i: usize) {
     let pick = MPICK.take();
     close();
