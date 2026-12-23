@@ -414,7 +414,7 @@ pub(super) unsafe fn mac_menu_rows(dc: HDC, rs: &[(RECT, Act)], hot: &dyn Fn(Act
             }
             let ink = |c: u32| if lit { rgb(255, 255, 255) } else { c };
             if !it.sub.is_empty() {
-                let dim = if lit { mix(rgb(255, 255, 255), pal().accent, 0.25) } else { pal().dim };
+                let dim = if lit { mix(rgb(255, 255, 255), pal().accent, 0.25) } else if it.on { lit_dim(pal().dim, pal().text) } else { pal().dim };
                 menu_two_lines(dc, rc, it, (ink(pal().text), dim), [f_semi, f_small]);
                 continue;
             }

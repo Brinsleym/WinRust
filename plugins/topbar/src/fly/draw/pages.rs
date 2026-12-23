@@ -719,7 +719,8 @@ pub(super) unsafe fn paint_menu(dc: HDC, k: Kind, w: i32, f_txt: HFONT, f_small:
                     } else {
                         g(*a, row, pal().bg, pal().hover, sc(12));
                     }
-                    menu_two_lines(dc, row, it, (pal().text, pal().dim), [f_semi, f_small]);
+                    let dim = if it.on { lit_dim(pal().dim, pal().text) } else { pal().dim };
+                    menu_two_lines(dc, row, it, (pal().text, dim), [f_semi, f_small]);
                     continue;
                 }
                 // the row stays lit while the pointer is on its ×
