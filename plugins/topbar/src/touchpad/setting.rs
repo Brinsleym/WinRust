@@ -122,6 +122,7 @@ unsafe fn put_back(user: Raw) {
 /// Takes the swipes the user's setting gives the bar, and listens to the pad only while it has something to do.
 unsafe fn apply(bar: HWND, user: Raw) {
     let plan = swipes::plan(user);
+    WRITTEN.set(plan.windows); // before Explorer is told: its notice can come in while take_over still waits for it
     let ours = plan.windows.filter(|&w| take_over(user, w));
     WRITTEN.set(ours);
     if ours.is_none() {
@@ -157,7 +158,7 @@ pub(crate) unsafe fn give_back() {
 }
 
 /// WM_SETTINGCHANGE on the bar: after Explorer's cache re-read a value, a swipe value other than the bar's own is the user's new
-/// choice in Settings, and the bar takes its part of that one.
+/// choice in Settings, and the bar takes its part of that one. The values it did not change are the backup's (swipes::recover).
 pub(crate) unsafe fn setting_changed(bar: HWND, lp: LPARAM) {
     if lp == 0 || STOPPED.get() || BAR.load(Relaxed) != bar as isize {
         return;
@@ -169,7 +170,7 @@ pub(crate) unsafe fn setting_changed(bar: HWND, lp: LPARAM) {
     }
     let now = read_windows();
     if swipes::takes_anew(STOPPED.get(), WRITTEN.get(), now) {
-        apply(bar, now);
+        apply(bar, swipes::recover(saved_backup(), now));
     }
 }
 
@@ -277,6 +278,7 @@ mod live {
             assert!(write_windows(chosen));
             reread(&cache, ids); // what Settings does
             give_back();
+            let chosen = Raw([Some(2), user.0[1], user.0[2], user.0[3], user.0[4]]); // the directions are the user's, not the bar's
             given_back(chosen, "killed, user changed Settings, then --restore");
 
             // a leftover temporary file from a kill during the backup's write changes nothing
@@ -371,6 +373,7 @@ mod live {
                 assert!(write_windows(chosen));
                 swipes::IDS.into_iter().for_each(|ids| reread(&cache, ids)); // what Settings does
                 pump(500);
+                let chosen = Raw([Some(2), user.0[1], user.0[2], user.0[3], user.0[4]]); // the directions are the user's, not the bar's
                 assert_eq!(Some(read_windows()), swipes::plan(chosen).windows, "the user's new choice taken");
                 close(bar, chosen, "user changed Settings while the bar ran, then closed");
             }
