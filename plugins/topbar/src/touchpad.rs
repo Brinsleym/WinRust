@@ -63,6 +63,8 @@ thread_local! {
     static TAKE: Cell<[Take; 4]> = const { Cell::new([Take::None; 4]) };
     /// The values the bar gave Windows, to tell its own write coming back from a change the user made in Settings.
     static WRITTEN: Cell<Option<Raw>> = const { Cell::new(None) };
+    /// The bar has given the swipes back (or is doing it): nothing is taken any more, until the next `start`.
+    static STOPPED: Cell<bool> = const { Cell::new(false) };
     /// Our switcher is open for a swipe.
     static SWIPING: Cell<bool> = const { Cell::new(false) };
 }
@@ -180,12 +182,16 @@ unsafe fn apply(bar: HWND, user: Raw) {
 
 /// At start. A backup left by a run that did not stop cleanly says what the user's setting is (swipes::recover).
 pub(crate) unsafe fn start(bar: HWND) {
+    STOPPED.set(false);
     ChangeWindowMessageFilterEx(bar, WM_SETTINGCHANGE, MSGFLT_ALLOW, null_mut()); // the cache's notice comes from the unelevated shell
     apply(bar, swipes::recover(saved_backup(), read_windows()));
 }
 
 /// When the bar stops, and `topbar --restore` after it was killed: Windows gets the user's setting back (swipes::recover).
+/// Explorer's notice of the change can reach the bar's window while this still waits for Explorer (a COM call lets sent messages
+/// in), or later: STOPPED comes first, or the bar would take that for the user's choice, and take the swipes again on its way out.
 pub(crate) unsafe fn give_back() {
+    STOPPED.set(true);
     TAKE.set([Take::None; 4]);
     WRITTEN.set(None);
     if let Some(b) = saved_backup() {
@@ -196,7 +202,7 @@ pub(crate) unsafe fn give_back() {
 /// WM_SETTINGCHANGE on the bar: after Explorer's cache re-read a value, a swipe value other than the bar's own is the user's new
 /// choice in Settings, and the bar takes its part of that one.
 pub(crate) unsafe fn setting_changed(bar: HWND, lp: LPARAM) {
-    if lp == 0 || BAR.load(Relaxed) != bar as isize {
+    if lp == 0 || STOPPED.get() || BAR.load(Relaxed) != bar as isize {
         return;
     }
     let s = lp as *const u16;
@@ -205,7 +211,7 @@ pub(crate) unsafe fn setting_changed(bar: HWND, lp: LPARAM) {
         return;
     }
     let now = read_windows();
-    if Some(now) != WRITTEN.get() && (WRITTEN.get().is_some() || swipes::plan(now).windows.is_some()) {
+    if swipes::takes_anew(STOPPED.get(), WRITTEN.get(), now) {
         apply(bar, now);
     }
 }
@@ -402,7 +408,8 @@ unsafe fn act(a: Act) {
 mod live {
     //! `cargo test -p topbar --bin topbar live_swipe_setting -- --ignored --nocapture --test-threads=1`
     //! Drives the real registry values, backup file and Explorer's settings cache through each way the bar can stop, without
-    //! starting a bar, and checks what Explorer's cache holds after each. Puts the user's values and backup file back afterwards,
+    //! starting a bar, and checks what Explorer's cache holds after each. `.._with_a_bar_window` does it with a hidden window in
+    //! the bar's place, which gets Explorer's notices as the bar does. Puts the user's values and backup file back afterwards,
     //! also after a failure. Refuses to run next to a running bar, which would take each of its writes for the user's choice.
     use super::*;
 
@@ -510,6 +517,94 @@ mod live {
             assert_eq!(saved_backup(), Some(Backup { user, settled: true }));
             give_back();
             given_back(user, "stale temporary file");
+        }
+    }
+
+    /// The bar's window as far as the swipes go: Explorer's notices, and giving the swipes back when it is destroyed.
+    unsafe extern "system" fn bar_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match msg {
+            WM_SETTINGCHANGE => setting_changed(h, lp),
+            WM_DESTROY => give_back(),
+            _ => {}
+        }
+        DefWindowProcW(h, msg, wp, lp)
+    }
+
+    /// The hidden window in the bar's place. Gone (and BAR cleared) before `Keep` puts the user's values back, also after a failure.
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            unsafe {
+                if IsWindow(self.0) != 0 {
+                    DestroyWindow(self.0);
+                }
+            }
+            BAR.store(0, Relaxed);
+        }
+    }
+
+    /// Handles what Explorer sends for a while: its notices may come after the call that caused them.
+    unsafe fn pump(ms: u64) {
+        let end = GetTickCount64() + ms;
+        let mut m: MSG = zeroed();
+        while GetTickCount64() < end {
+            while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&m);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[ignore = "changes the user's touchpad swipe setting for a moment, and tells Explorer"]
+    fn live_swipe_setting_with_a_bar_window() {
+        unsafe {
+            assert!(FindWindowW(wide("topbar").as_ptr(), null()).is_null(), "close the bar first: it would take the test's values for yours");
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            let _keep = Keep(read_windows(), std::fs::read_to_string(backup_file()).ok());
+            let cache = settings_cache().expect("Explorer's settings cache");
+            let class = wide("topbar_swipes_test");
+            let hi = GetModuleHandleW(null());
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bar_proc), hInstance: hi, lpszClassName: class.as_ptr(), ..zeroed() });
+            let open = || {
+                let h = CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null());
+                assert!(!h.is_null(), "no window");
+                BAR.store(h as isize, Relaxed);
+                start(h);
+                pump(500);
+                Window(h)
+            };
+            let close = |bar: Window, user: Raw, what: &str| {
+                DestroyWindow(bar.0);
+                pump(500);
+                assert_eq!(read_windows(), user, "{what}: registry");
+                assert!(!backup_file().exists(), "{what}: backup file left");
+                println!("ok  {what}");
+            };
+            // the user's values: none written (Windows' defaults), and the default set written out
+            for user in [Raw::default(), Raw([Some(1), Some(1), Some(2), Some(1), Some(3)])] {
+                assert!(write_windows(user));
+                let _ = std::fs::remove_file(backup_file());
+                let w = swipes::plan(user).windows.unwrap();
+                let bar = open();
+                if WRITTEN.get().is_none() {
+                    assert_eq!(read_windows(), user, "registry");
+                    println!("ok  this Windows build's ids are not known: the bar leaves the swipes to Windows");
+                    return;
+                }
+                assert_eq!(read_windows(), w, "taken");
+                close(bar, user, "bar window closed");
+
+                // the bar opened again takes the swipes again; a set picked in Settings meanwhile is taken, and stays after it closes
+                let bar = open();
+                assert_eq!(read_windows(), w, "taken again");
+                let chosen = Raw([Some(2), w.0[1], w.0[2], w.0[3], w.0[4]]); // Settings writes the set only
+                assert!(write_windows(chosen));
+                swipes::IDS.into_iter().for_each(|ids| reread(&cache, ids)); // what Settings does
+                pump(500);
+                assert_eq!(Some(read_windows()), swipes::plan(chosen).windows, "the user's new choice taken");
+                close(bar, chosen, "user changed Settings while the bar ran, then closed");
+            }
         }
     }
 }
