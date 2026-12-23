@@ -139,13 +139,20 @@ pub(crate) fn decode(s: &str) -> Option<Backup> {
 /// The user's setting, from the backup (if any) and the values Windows holds now. They are the backup's when a run was writing
 /// (Windows may hold a mix). Otherwise a value that is still the bar's is the backup's too, and any other one the user chose in
 /// Settings since: it writes only what was changed, and the bar's "Nothing" beside it must not become the user's.
+///
+/// A direction changed under a preset makes the user's set a custom one. Settings leaves the set as it is then, as the bar's is
+/// custom already, so the direction alone shows it; the other directions go on doing what the preset did.
 pub(crate) fn recover(backup: Option<Backup>, now: Raw) -> Raw {
     let Some(b) = backup else { return now };
     if !b.settled {
         return b.user;
     }
-    let Some(ours) = plan(b.user).windows else { return now };
-    Raw(std::array::from_fn(|i| if now.0[i] == ours.0[i] { b.user.0[i] } else { now.0[i] }))
+    let (Some(ours), Some(act)) = (plan(b.user).windows, actions(b.user)) else { return now };
+    let mut user = b.user;
+    if user.slide() != Some(CUSTOM_SET) && now.slide() == Some(CUSTOM_SET) && now != ours {
+        user = Raw([Some(CUSTOM_SET), Some(act[0]), Some(act[1]), Some(act[2]), Some(act[3])]);
+    }
+    Raw(std::array::from_fn(|i| if now.0[i] == ours.0[i] { user.0[i] } else { now.0[i] }))
 }
 
 /// Whether the bar takes its part anew after Explorer's cache re-read a value: the values Windows holds `now` are not the ones the
@@ -263,6 +270,51 @@ mod tests {
         // "Nothing" where the bar holds "Nothing" writes nothing new: it cannot be seen. By way of another action it can
         assert_eq!(picked(custom(1, 2, 1, 3), 4, 0), custom(1, 2, 1, 3));
         assert_eq!(picked(custom(1, 2, 1, 12), 4, 0), custom(1, 2, 1, 0));
+    }
+
+    #[test]
+    fn a_direction_changed_in_settings_makes_a_preset_custom() {
+        let custom = |l, u, r, d| Raw([Some(0xFFFF), Some(l), Some(u), Some(r), Some(d)]);
+        let preset = |set| Raw([set, None, None, None, None]);
+        // the bar runs through the user's changes in Settings, one value each: Windows holds the bar's part of the last one
+        let run = |user: Raw, picks: &[(usize, u32)]| {
+            picks.iter().fold(user, |user, &(i, v)| {
+                let mut now = plan(user).windows.unwrap_or(user);
+                now.0[i] = Some(v);
+                recover(plan(user).windows.map(|_| Backup { user, settled: true }), now)
+            })
+        };
+        // the set is the bar's "custom" already, so only the direction shows it: the others are what the preset did
+        for set in [None, Some(1)] {
+            assert_eq!(run(preset(set), &[(4, 13)]), custom(1, 2, 1, 13));
+            assert_eq!(run(preset(set), &[(4, 11)]), custom(1, 2, 1, 11));
+            assert_eq!(run(preset(set), &[(1, 19)]), custom(19, 2, 1, 3));
+        }
+        assert_eq!(run(preset(Some(2)), &[(4, 13)]), custom(4, 2, 4, 13));
+        assert_eq!(run(preset(Some(2)), &[(1, 1)]), custom(1, 2, 4, 3));
+        // the preset did its own actions, not the ones left over from an older custom set
+        assert_eq!(run(Raw([Some(1), Some(19), Some(12), None, Some(0)]), &[(4, 13)]), custom(1, 2, 1, 13));
+        // the bar then takes what the new choice leaves it
+        assert_eq!(plan(custom(1, 2, 1, 13)).take, [S, N, S, N]);
+        assert_eq!(plan(custom(1, 2, 1, 13)).windows, Some(custom(0, 2, 0, 13)));
+        assert_eq!(plan(custom(19, 2, 1, 3)).take, [N, N, S, D]);
+        assert_eq!(plan(custom(1, 2, 4, 3)).take, [S, N, N, D]);
+        assert_eq!(plan(custom(4, 2, 4, 13)), Plan::default());
+        // several changes in a row, also through a set the bar takes nothing of
+        assert_eq!(run(preset(None), &[(4, 13), (4, 11), (1, 19)]), custom(19, 2, 1, 11));
+        assert_eq!(run(preset(None), &[(4, 13), (4, 0)]), custom(1, 2, 1, 0));
+        assert_eq!(run(preset(None), &[(0, 2), (4, 13), (4, 3)]), custom(4, 2, 4, 3));
+        // back to a preset: that one, and changed again it is custom again
+        assert_eq!(run(preset(None), &[(4, 13), (0, 1)]), Raw([Some(1), Some(1), Some(2), Some(1), Some(13)]));
+        assert_eq!(run(preset(None), &[(4, 13), (0, 1), (1, 19)]), custom(19, 2, 1, 3));
+        // from one preset to the other and back: no custom set
+        assert_eq!(run(preset(Some(1)), &[(0, 2), (0, 1)]), preset(Some(1)));
+        // a custom set stays one, with its missing directions
+        assert_eq!(run(preset(Some(0xFFFF)), &[(4, 13)]), Raw([Some(0xFFFF), None, None, None, Some(13)]));
+        // nothing changed (a kill, then the next start or --restore): the preset; killed while writing: also the preset
+        let ours = plan(preset(None)).windows.unwrap();
+        assert_eq!(recover(Some(Backup { user: preset(None), settled: true }), ours), preset(None));
+        assert_eq!(recover(Some(Backup { user: preset(None), settled: false }), custom(0, 2, 0, 13)), preset(None));
     }
 
     #[test]

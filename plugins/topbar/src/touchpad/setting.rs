@@ -281,6 +281,14 @@ mod live {
             let chosen = Raw([Some(2), user.0[1], user.0[2], user.0[3], user.0[4]]); // the directions are the user's, not the bar's
             given_back(chosen, "killed, user changed Settings, then --restore");
 
+            // ... or changed one direction of the preset: a custom set now, the other directions as the preset had them
+            assert!(write_windows(user));
+            assert!(take_over(user, w));
+            assert!(write_windows(Raw([w.0[0], w.0[1], w.0[2], w.0[3], Some(13)]))); // Settings writes the direction only
+            reread(&cache, ids);
+            give_back();
+            given_back(Raw([Some(0xFFFF), Some(1), Some(2), Some(1), Some(13)]), "killed, user changed a direction, then --restore");
+
             // a leftover temporary file from a kill during the backup's write changes nothing
             assert!(write_windows(user));
             std::fs::write(backup_file().with_extension("tmp"), "Three").unwrap();
@@ -376,6 +384,21 @@ mod live {
                 let chosen = Raw([Some(2), user.0[1], user.0[2], user.0[3], user.0[4]]); // the directions are the user's, not the bar's
                 assert_eq!(Some(read_windows()), swipes::plan(chosen).windows, "the user's new choice taken");
                 close(bar, chosen, "user changed Settings while the bar ran, then closed");
+
+                // one direction of the preset changed in Settings, then again: a custom set, the other directions as the preset had them
+                assert!(write_windows(user));
+                let bar = open();
+                assert_eq!(read_windows(), w, "taken from the preset");
+                let custom = |down| Raw([Some(0xFFFF), Some(1), Some(2), Some(1), Some(down)]);
+                for down in [13, 11] {
+                    let held = read_windows();
+                    assert!(write_windows(Raw([held.0[0], held.0[1], held.0[2], held.0[3], Some(down)]))); // Settings writes the direction only
+                    swipes::IDS.into_iter().for_each(|ids| reread(&cache, ids));
+                    pump(500);
+                    assert_eq!(Some(read_windows()), swipes::plan(custom(down)).windows, "the changed direction taken");
+                    assert_eq!(saved_backup(), Some(Backup { user: custom(down), settled: true }));
+                }
+                close(bar, custom(11), "user changed a direction of the preset twice while the bar ran, then closed");
             }
         }
     }
