@@ -136,14 +136,16 @@ pub(crate) fn decode(s: &str) -> Option<Backup> {
     seen.iter().all(|&s| s).then_some(Backup { user: Raw(out), settled })
 }
 
-/// The user's setting, from the backup a run left behind (if any) and the values Windows holds now. They are the backup's when the
-/// run was writing (Windows may hold a mix) or when Windows still holds exactly the bar's values; otherwise the user chose a new
-/// setting in Settings since, and Windows holds it.
+/// The user's setting, from the backup (if any) and the values Windows holds now. They are the backup's when a run was writing
+/// (Windows may hold a mix). Otherwise a value that is still the bar's is the backup's too, and any other one the user chose in
+/// Settings since: it writes only what was changed, and the bar's "Nothing" beside it must not become the user's.
 pub(crate) fn recover(backup: Option<Backup>, now: Raw) -> Raw {
-    match backup {
-        Some(b) if !b.settled || plan(b.user).windows == Some(now) => b.user,
-        _ => now,
+    let Some(b) = backup else { return now };
+    if !b.settled {
+        return b.user;
     }
+    let Some(ours) = plan(b.user).windows else { return now };
+    Raw(std::array::from_fn(|i| if now.0[i] == ours.0[i] { b.user.0[i] } else { now.0[i] }))
 }
 
 /// Whether the bar takes its part anew after Explorer's cache re-read a value: the values Windows holds `now` are not the ones the
@@ -236,6 +238,31 @@ mod tests {
         assert_eq!(decode(&text.replace("settled=1", "settled=2")), None);
         assert_eq!(decode(&text.replace("Left=-", "Left=x")), None);
         assert_eq!(decode(&text.replace("ThreeFingerLeft", "Other")), None);
+    }
+
+    #[test]
+    fn a_choice_in_settings_keeps_the_users_other_values() {
+        let custom = |l, u, r, d| Raw([Some(0xFFFF), Some(l), Some(u), Some(r), Some(d)]);
+        let after = |user: Raw, now: Raw| recover(Some(Backup { user, settled: true }), now);
+        // Windows runs with the bar's values; Settings then writes the one value the user changed
+        let picked = |user: Raw, i: usize, v: u32| {
+            let mut now = plan(user).windows.unwrap();
+            now.0[i] = Some(v);
+            after(user, now)
+        };
+        // another set: the directions were never written by the user, and stay so
+        let desktops = Raw([Some(2), None, None, None, None]);
+        assert_eq!(picked(Raw::default(), 0, 2), desktops);
+        // ... and on to "Nothing", then "Custom" (the bar holds nothing meanwhile): Explorer's defaults, down shows the desktop
+        assert_eq!(picked(desktops, 0, 0), Raw([Some(0), None, None, None, None]));
+        assert_eq!(plan(Raw([Some(0xFFFF), None, None, None, None])).take, [S, N, S, D]);
+        // directions the user has written stay theirs under another set
+        assert_eq!(picked(custom(1, 2, 19, 3), 0, 1), Raw([Some(1), Some(1), Some(2), Some(19), Some(3)]));
+        // one direction of a custom set: the others do not become the bar's "Nothing"
+        assert_eq!(picked(custom(1, 2, 1, 3), 4, 12), custom(1, 2, 1, 12));
+        // "Nothing" where the bar holds "Nothing" writes nothing new: it cannot be seen. By way of another action it can
+        assert_eq!(picked(custom(1, 2, 1, 3), 4, 0), custom(1, 2, 1, 3));
+        assert_eq!(picked(custom(1, 2, 1, 12), 4, 0), custom(1, 2, 1, 0));
     }
 
     #[test]
