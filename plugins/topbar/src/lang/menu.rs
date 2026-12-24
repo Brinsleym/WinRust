@@ -145,8 +145,14 @@ pub(crate) unsafe fn lang_menu(bar: HWND) {
     picker(tip_cx(&bar_layout(bar), LANG), bar);
 }
 
+/// The picker on its own, for `topbar --preview lang`.
+pub(crate) unsafe fn preview_picker() {
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // the IMEs' names and icons
+    picker(barmon::width() / 2, null_mut());
+}
+
 /// The picker centered on screen x `cx`.
-pub(crate) unsafe fn picker(cx: i32, bar: HWND) {
+unsafe fn picker(cx: i32, bar: HWND) {
     let target = MenuTarget::capture();
     let (list, cur) = choices(false);
     let several = |k: HKL| list.iter().filter(|o| o.0 as u16 == k as u16).count() > 1;

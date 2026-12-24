@@ -141,8 +141,7 @@ pub(super) fn run() {
                 fly::menu(barmon::width() / 2, Some((null_mut(), "\u{E8A5}", "Notepad".into(), sub)), items, |_| {});
                 fly::menu_closer(|_| {});
             } else if p == "lang" {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // the IMEs' names and icons
-                lang::picker(barmon::width() / 2, null_mut());
+                lang::preview_picker();
             } else if p == "month" {
                 fly::toggle_month(barmon::left() + barmon::width() / 2, barmon::top() + sc(40));
             } else if p == "start" {
