@@ -6,7 +6,7 @@
 //! - Static wallpaper mode: identical compositing over WALL HBITMAP via dirty-rect BitBlt.
 //! - Per-item cached Gaussian-shadowed labels (SPI_GETICONTITLELOGFONT) keep hover/marquee < 1 ms (144Hz+).
 #![allow(unsafe_op_in_unsafe_fn)]
-use std::{cell::{Cell, RefCell}, collections::HashMap, mem::size_of, path::PathBuf, ptr};
+use std::{cell::{Cell, RefCell}, collections::HashMap, mem::size_of, path::PathBuf, ptr, rc::Rc};
 use windows_sys::Win32::{Foundation::*, Graphics::{Gdi::*, GdiPlus::*}, UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*}};
 use crate::{desk_icons::{PX_PARGB, argb}};
 #[cfg(test)]
@@ -74,11 +74,16 @@ struct DeskState {
     marquee_base: Vec<usize>,
     drag_ghost: Option<DragGhost>,
     pending: bool,
-    items: Vec<ItemLayout>,
+    /// Shared with the snapshot a render takes, so a hover or marquee frame does not copy every name and path.
+    items: Rc<Vec<ItemLayout>>,
     icon_px: i32,
     font_px: f32,
     cw: i32,
     ch: i32,
+}
+impl DeskState {
+    /// The items for editing: copied only while a render still holds its snapshot of them.
+    fn items_mut(&mut self) -> &mut Vec<ItemLayout> { Rc::make_mut(&mut self.items) }
 }
 
 thread_local! {
@@ -106,15 +111,17 @@ fn rect_union(a: RECT, b: RECT) -> RECT {
     if rect_empty(a) { b } else if rect_empty(b) { a } else { RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) } }
 }
 
+fn label_lines(selected: bool) -> u8 { if selected { u8::MAX } else { 2 } }
 /// Square-proportioned Win11 tile rect hugging the icon and actual wrapped label height.
-pub fn compute_tile_rect(cx: i32, iy: i32, icon_px: i32, cell_w: i32, cell_h: i32, text_h: i32, pad_top: i32, gap: i32, pad_bot: i32, cw: i32, ch: i32) -> (RECT, i32, i32) {
+pub fn compute_tile_rect(cx: i32, iy: i32, icon_px: i32, cell_w: i32, text_h: i32, pad_top: i32, gap: i32, pad_bot: i32, cw: i32, ch: i32) -> (RECT, i32, i32) {
     let max_w = (icon_px + (icon_px * 11) / 10).max(icon_px + 34);
     let min_w = icon_px + 26;
     let tile_w = (cell_w - 10).min(max_w).max(min_w).min(cell_w.max(min_w));
     let half_w = tile_w / 2;
     let lbl_top = iy + icon_px + gap;
     let tile_top = (iy - pad_top).max(1);
-    let max_bot = (tile_top + cell_h - 4).min(ch - 1).max(tile_top + icon_px + gap + 12);
+    // Bound the measured label by the desktop, not the original two-line grid cell.
+    let max_bot = ch - 1;
     let r = RECT { left: (cx - half_w).max(1), top: tile_top, right: (cx + half_w).min(cw - 1), bottom: (lbl_top + text_h + pad_bot).min(max_bot) };
     (r, tile_w, lbl_top)
 }
@@ -268,12 +275,44 @@ mod tests {
     }
 
     #[test]
+    fn selection_fits_the_whole_wrapped_label() {
+        let measure = |s: &str| s.chars().count() as i32 * 10;
+        let wrap = |sel| wrap_label("abcdefghijklmnopqrstuvwx", 50, label_lines(sel) as usize, &measure);
+        assert_eq!(wrap(false).len(), 2);
+        assert_eq!(wrap(true).concat(), "abcdefghijklmnopqrstuvwx");
+        let h = 19 * wrap(true).len() as i32;
+        let (tile, _, top) = compute_tile_rect(70, 10, 50, 138, h, 6, 5, 6, 1920, 1080);
+        assert_eq!(tile.bottom, top + h + 6);
+    }
+    #[test]
     fn tile_geometry_hugs_single_vs_double_line_labels() {
-        let (r1, w1, _) = compute_tile_rect(70, 10, 50, 138, 143, 19, 6, 5, 6, 1920, 1080);
-        let (r2, w2, _) = compute_tile_rect(70, 10, 50, 138, 143, 38, 6, 5, 6, 1920, 1080);
+        let (r1, w1, _) = compute_tile_rect(70, 10, 50, 138, 19, 6, 5, 6, 1920, 1080);
+        let (r2, w2, _) = compute_tile_rect(70, 10, 50, 138, 38, 6, 5, 6, 1920, 1080);
         assert_eq!(w1, w2);
         assert!((90..=110).contains(&w1));
         assert!((r1.bottom - r1.top) < (r2.bottom - r2.top));
+    }
+
+    #[test]
+    fn render_snapshot_shares_items_until_they_are_edited() {
+        let item = |idx: usize| ItemLayout {
+            idx, name: format!("Item {idx}"), sys_idx: 0, thumb_path: Some(PathBuf::from(format!(r"C:\Users\Public\Desktop\Item {idx}.png"))),
+            cx: 0, iy: 0, lbl_top: 0, max_lbl_w: 0, tile: RECT { left: 0, top: 0, right: 10, bottom: 10 }, sel: false, drop_lit: false, clip: 0,
+        };
+        let mut s = DeskState { items: Rc::new(vec![item(0), item(1)]), ..Default::default() };
+        // a render snapshot is the same list, not a copy of every name and path
+        let snap = Rc::clone(&s.items);
+        assert!(Rc::ptr_eq(&snap, &s.items));
+        // an edit while the snapshot is alive leaves the snapshot as it was
+        s.items_mut()[1].sel = true;
+        assert!(!snap[1].sel && s.items[1].sel);
+        assert!(!Rc::ptr_eq(&snap, &s.items));
+        // with no snapshot alive the edit is made in place
+        drop(snap);
+        let before = Rc::as_ptr(&s.items);
+        s.items_mut()[0].sel = true;
+        assert_eq!(Rc::as_ptr(&s.items), before);
+        assert!(s.items[0].sel && s.items[1].sel);
     }
 
     #[test]
@@ -375,7 +414,7 @@ mod tests {
                     if self.subclassed && !self.lv.is_null() {
                         RemoveWindowSubclass(self.lv, Some(desk_list_sub), 2);
                     }
-                    STATE.with_borrow_mut(|s| s.items.clear());
+                    STATE.with_borrow_mut(|s| s.items_mut().clear());
                     self._suppress = None;
                     if !self.host.is_null() { DestroyWindow(self.host); }
                     if self.il != 0 { ImageList_Destroy(self.il); }
@@ -440,10 +479,10 @@ mod tests {
             // Populate cached Win11 tile covering `edge`, attach subclass, and suppress render posts.
             STATE.with_borrow_mut(|s| {
                 s.icon_px = 48;
-                s.items = vec![ItemLayout {
+                s.items = Rc::new(vec![ItemLayout {
                     idx: 0, name: "App".into(), sys_idx: 0, thumb_path: None, cx, iy, lbl_top: iy + 53, max_lbl_w: 68,
                     tile: RECT { left: 1, top: 1, right: 75, bottom: 80 }, sel: false, drop_lit: false, clip: 0,
-                }];
+                }]);
             });
             guard._suppress = Some(SuppressPostGuard::new());
             guard.subclassed = SetWindowSubclass(guard.lv, Some(desk_list_sub), 2, 0) != 0;

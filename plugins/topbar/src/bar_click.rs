@@ -56,10 +56,13 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
                 });
             }
         },
-        // right click on the speaker: straight to the list of sound outputs
         VOL_I if !left => {
             fly::close_now();
-            fly::output_menu(false);
+            if mid {
+                fly::output_menu(false);
+            } else {
+                fly::speaker_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), VOL_I));
+            }
         }
         VOL_I | BAT_I | DEV_I => fly::toggle_click(fly::Kind::Quick),
         CLOCK | BELL if left => fly::toggle_click(fly::Kind::Cal), // the notifications are under the calendar
@@ -73,7 +76,7 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
             let items = vec![fly::MItem::new(t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar Lixeira", zh: "清空回收站", es: "Vaciar la Papelera", de: "Papierkorb leeren", fr: "Vider la Corbeille", tr: "Geri Dönüşüm Kutusunu boşalt", tw: "清理資源回收筒", ko: "휴지통 비우기", uk: "Очистити Кошик"))];
             fly::menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), TRASH), None, items, |_| {
                 // Windows asks before it deletes; its own thread, a big bin takes a while
-                std::thread::spawn(|| unsafe { windows_sys::Win32::UI::Shell::SHEmptyRecycleBinW(null_mut(), null(), 0) });
+                crate::shared::spawn(|| _ = unsafe { windows_sys::Win32::UI::Shell::SHEmptyRecycleBinW(null_mut(), null(), 0) });
             });
         }
         // WinRust Settings, as asked (#852); the bar's own settings are on right-click. Without it: the bar's.
@@ -104,7 +107,8 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
         0 if left => fly::toggle_click(fly::Kind::Start),
         0 => start_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), 0)),
         1.. => {
-            if mid && opt(Opt::MidNew) != 0 {
+            if mid && opt(Opt::MidNew) == 2 { return; }
+            if mid && opt(Opt::MidNew) == 1 {
                 if let Some(button) = button_key(h) {
                     launch_instance(button);
                 }
@@ -129,12 +133,21 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
                         }
                         if manager {
                             if let Some(exe) = file_manager::replacement() { open_file_manager(&exe, false); }
-                        } else if let Some(w) = hidden_window_of(&target) {
-                            // the app is running with its window hidden: show it instead of starting a second instance
-                            if IsIconic(w) != 0 { ShowWindow(w, SW_RESTORE); } else { ShowWindow(w, SW_SHOW); }
-                            bring(w);
                         } else {
-                            open(&lnk);
+                            // a hidden main window is restored for apps that do not live in the tray (#1193); an app with
+                            // a tray icon, a hidden helper or a Chromium/CEF frame is launched through its shortcut so it
+                            // restores its own real window (#1787, #1405, #1607)
+                            let hidden = hidden_window_of(&target);
+                            let tray = app_has_tray_icon(&target, 0);
+                            if hidden_pin_action(hidden.is_some(), tray) == PinAction::ShowHidden {
+                                if let Some(w) = hidden {
+                                    let cmd = if IsIconic(w) != 0 { SW_RESTORE } else { SW_SHOW };
+                                    ShowWindowAsync(w, cmd); // never wait for a busy app on the bar's thread
+                                    bring(w);
+                                }
+                            } else {
+                                open(&lnk);
+                            }
                         }
                     }
                 }

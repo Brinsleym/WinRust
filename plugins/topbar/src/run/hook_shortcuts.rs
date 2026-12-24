@@ -122,15 +122,16 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
             if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
                 eat_win();
                 let need_win = cur & sc::MOD_WIN == 0;
-                std::thread::spawn(move || switch_desktop(if id == usize::MAX { PREV_DESKTOP.load(Relaxed) } else { id }, need_win));
+                crate::shared::spawn(move || switch_desktop(if id == usize::MAX { PREV_DESKTOP.load(Relaxed) } else { id }, need_win));
             }
             return true;
         }
     }
     // Win+Space / Win+Shift+Space: without explorer nobody switches the keyboard layout (Alt+Shift still works, the
     // system handles that one itself). Our own Start in front: the system switcher's request never reaches the elevated
-    // bar (UIPI drops it), so it is done here too (#105).
-    if (!system_switcher() || own_foreground()) && k.vkCode == VK_SPACE as u32 && held_win() && !held(VK_CONTROL) && !held(VK_MENU) {
+    // bar (UIPI drops it), so it is done here too (#105). Next to explorer its switcher is only the fallback (timer 7):
+    // it can stop reacting to the key until explorer restarts.
+    if (!system_switcher() || own_foreground() || lang::OWN_SWITCH.load(Relaxed)) && k.vkCode == VK_SPACE as u32 && held_win() && !held(VK_CONTROL) && !held(VK_MENU) {
         if down0 {
             suppress_start(); // a key between Win down and up: no Start menu on release
             PostMessageW(BAR.load(Relaxed) as HWND, NEXT_LANG, held(VK_SHIFT) as usize, 0);
@@ -146,11 +147,11 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
                 if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
                     eat_win();
                     match act {
-                        ShellHook::Files => { std::thread::spawn(|| unsafe { open(&wide(winrust_common::THIS_PC)); }); }
+                        ShellHook::Files => { crate::shared::spawn(|| unsafe { open(&wide(winrust_common::THIS_PC)); }); }
                         // Show desktop: the shortcut alone may be primary-only (setting read on each press)
-                        ShellHook::Desktop => { std::thread::spawn(winrust_common::desktop::toggle_shortcut); }
-                        ShellHook::Settings => { std::thread::spawn(|| winrust_common::settings::open("ms-settings:")); }
-                        ShellHook::Terminal => { std::thread::spawn(|| unsafe { open_terminal(); }); }
+                        ShellHook::Desktop => { crate::shared::spawn(winrust_common::desktop::toggle_shortcut); }
+                        ShellHook::Settings => { crate::shared::spawn(|| winrust_common::settings::open("ms-settings:")); }
+                        ShellHook::Terminal => { crate::shared::spawn(|| unsafe { open_terminal(); }); }
                     }
                 }
                 return true;
@@ -222,5 +223,31 @@ pub(super) unsafe fn handle_shortcuts(k: &KBDLLHOOKSTRUCT, down0: bool) -> bool 
         }
         return true;
     }
+    // Win+A / Win+N / Win+P while the shell is absent. Ignore auto-repeat.
+    if cur == sc::MOD_WIN && panel_key(&sc::cached_table(), cur, k.vkCode, EXPLORER_UP.load(Relaxed)) {
+        if down0 && WIN_HELD.swap(k.vkCode, Relaxed) != k.vkCode {
+            eat_win();
+            PostMessageW(BAR.load(Relaxed) as HWND, WIN_PANEL, k.vkCode as usize, 0);
+        }
+        return true;
+    }
     false
+}
+
+// Leave Explorer's bindings and any explicit global remap alone.
+fn panel_key(table: &sc::Table, mods: u32, vk: u32, explorer: bool) -> bool {
+    !explorer && mods == sc::MOD_WIN && matches!(vk, 0x41 | 0x4E | 0x50)
+        && !sc::ALL.iter().any(|a| a.global() && table[*a as usize].matches(mods, vk))
+}
+
+#[test]
+fn panel_keys_yield_to_explorer_and_remaps() {
+    let mut table = sc::ALL.map(|a| a.default());
+    for key in [0x41, 0x4E, 0x50] {
+        assert!(panel_key(&table, sc::MOD_WIN, key, false));
+        assert!(!panel_key(&table, sc::MOD_WIN, key, true));
+        assert!(!panel_key(&table, sc::MOD_WIN | sc::MOD_SHIFT, key, false));
+    }
+    table[Action::BarClip as usize] = sc::Shortcut::new(sc::MOD_WIN, 0x41);
+    assert!(!panel_key(&table, sc::MOD_WIN, 0x41, false));
 }

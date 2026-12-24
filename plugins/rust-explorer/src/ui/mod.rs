@@ -226,7 +226,7 @@ pub(crate) fn press_t(key: i32) -> f32 {
 /// Starts a paint pass of another child window that shares the hover / press easing (details pane).
 pub(crate) fn frame_begin() { BUSY.set(false); }
 /// Ends such a pass: another frame while something still eases.
-pub(crate) fn frame_end(h: HWND) { unsafe { if BUSY.get() { SetTimer(h, 4, 16, None); } else { KillTimer(h, 4); } } }
+pub(crate) fn frame_end(h: HWND) { unsafe { if BUSY.get() { winrust_common::frames::next(h, 4); } else { KillTimer(h, 4); } } }
 /// Flashes `key` like a toolbar button click (the press easing).
 pub(crate) fn press(key: i32) { PRESS.set((key, now())); }
 /// Eased hover (0..1) of an element of another child window sharing this easing.
@@ -235,5 +235,9 @@ pub(crate) fn hover_amt(key: i32, on: bool) -> f32 { hv(key, on) }
 pub(crate) fn press_amt(key: i32) -> f32 { press_t(key) }
 
 pub fn font(px: i32, weight: i32, face: &str) -> isize {
-    unsafe { CreateFontW(-sc(px), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, w(face).as_ptr()) as isize }
+    font_px(sc(px), weight, face)
+}
+
+pub(super) fn font_px(height: i32, weight: i32, face: &str) -> isize {
+    unsafe { CreateFontW(-height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, w(face).as_ptr()) as isize }
 }

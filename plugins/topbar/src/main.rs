@@ -34,6 +34,7 @@ mod mac; // the macOS style's dock
 mod liquid; // its Liquid Glass, drawn by rust-glass
 mod fade; // the glass going over from one look to the next, pure
 mod quick;
+mod surface;
 mod tray;
 mod tray_icon; // the NIF_ICON rule, testable without Windows
 mod link; // the network icon's state: which connection is in use (pure, tested on the host)
@@ -194,5 +195,6 @@ const WINX_POWER: [(&str, &str, &str, &str, &str, &str); 5] = [
 const WINX_KEYS: [&str; 21] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "n", "e", "r", "d", "", "", "us", "uh", "ur", "uu"];
 
 fn main() {
+    winrust_common::crash::log_panics("topbar");
     startup::run();
 }

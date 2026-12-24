@@ -236,6 +236,7 @@ pub fn toggle_pause() -> bool {
 mod archive;
 mod copy;
 mod delete;
+mod under;
 mod volume;
 mod walk;
 pub use archive::{zip, is_archive, extract, extract_names};
@@ -247,6 +248,8 @@ pub use delete::{delete, recycle_delete};
 pub(crate) use delete::{recycle_modal};
 #[cfg(test)]
 use delete::{recycle_with};
+#[cfg(test)]
+use under::Under;
 pub use volume::{copy};
 pub(crate) use volume::{clear_seek_cache, seek_penalty, long_path};
 #[cfg(test)]
@@ -254,7 +257,7 @@ use volume::{BIG, SEEK_CACHE, copy_file, drive_slot};
 pub use walk::{free_name, can_fast_copy, clashes, writable, same_volume};
 pub(crate) use walk::{JobDone, is_itself};
 #[cfg(test)]
-use walk::{path_inside, walk};
+use walk::{outermost, path_inside, walk};
 
 #[cfg(test)]
 mod tests {
@@ -459,6 +462,33 @@ mod tests {
     }
 
     #[test]
+    fn recycling_a_folder_and_a_file_inside_it_goes_on_with_the_rest() {
+        use crate::sh::{DeleteResult, Outcome};
+        let [folder, inside, other] = [r"C:\work\proj", r"C:\work\proj\proj.txt", r"D:\old\proj.zip"].map(PathBuf::from);
+        let p = Progress::new(String::new());
+        let mut seen: Vec<PathBuf> = Vec::new();
+        let result = recycle_with(&[folder.clone(), inside.clone(), other.clone()], &p, |path| {
+            // the file went to the bin with its folder: the shell no longer finds it
+            let gone = path == &inside && seen.contains(&folder);
+            seen.push(path.clone());
+            let outcome = if gone { Outcome::Failed("not found".into()) } else { Outcome::Done };
+            DeleteResult { outcome, locked: None, deleted: Vec::new(), new_paths: Vec::new() }
+        });
+        assert_eq!(seen, [folder, other]);
+        assert_eq!(result.outcome, Outcome::Done);
+        assert_eq!((p.files.load(Relaxed), p.total_files.load(Relaxed)), (2, 2));
+    }
+
+    #[test]
+    fn outermost_drops_only_what_another_path_contains() {
+        let of = |paths: &[&str]| outermost(&paths.iter().map(PathBuf::from).collect::<Vec<_>>());
+        let want = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(of(&[r"C:\a\x\y.txt", r"C:\A", r"C:\a\z"]), want(&[r"C:\A"]), "case is ignored, in any order and at any depth");
+        let apart = [r"C:\a", r"C:\a b", r"C:\a.txt", r"C:\ab\c", r"D:\a\x"];
+        assert_eq!(of(&apart), want(&apart), "a name that only begins the same is another item");
+    }
+
+    #[test]
     fn in_use_move_keeps_the_skipped_file_and_moves_its_sibling() {
         use std::os::windows::fs::OpenOptionsExt;
         let d = tmp("in-use");
@@ -570,6 +600,57 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_a_move_keeps_files_it_did_not_copy() {
+        let d = tmp("cancelforeign");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        fs::create_dir_all(src.join("sub")).unwrap();
+        for f in ["a.txt", "sub/b.txt", "edited.txt", "gone.txt"] { fs::write(src.join(f), f).unwrap(); }
+        fs::create_dir(&dst).unwrap();
+        copy_now(std::slice::from_ref(&src), &dst, false, &Progress::new(String::new())).unwrap();
+        let mut entries = vec![];
+        walk(&src, "src".into(), &mut entries).unwrap();
+        // while the job runs: a new file and an edited copy at the destination, and a source that disappears
+        fs::write(dst.join("src/other.txt"), "mine").unwrap();
+        fs::write(dst.join("src/edited.txt"), "edited since").unwrap();
+        fs::remove_file(src.join("gone.txt")).unwrap();
+        let tops = [(src.clone(), dst.join("src"))];
+        let outcome = finish_move_with(&tops, &entries, &Progress::new(String::new()), || false).unwrap();
+        assert!(matches!(outcome, Copied::Cancelled));
+        assert_eq!(fs::read_to_string(dst.join("src/other.txt")).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(dst.join("src/edited.txt")).unwrap(), "edited since");
+        assert_eq!(fs::read_to_string(dst.join("src/gone.txt")).unwrap(), "gone.txt", "the only copy left");
+        assert!(!dst.join("src/a.txt").exists() && !dst.join("src/sub").exists(), "what the job copied is removed");
+        assert!(src.join("a.txt").is_file() && src.join("sub/b.txt").is_file());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancelling_a_copy_keeps_a_file_that_took_the_name() {
+        let d = tmp("cancelcopy");
+        let src = d.join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), "source").unwrap();
+        for foreign in [false, true] {
+            let dst = d.join(format!("dst-{foreign}"));
+            fs::create_dir(&dst).unwrap();
+            let p = Progress::new(String::new());
+            std::thread::scope(|s| {
+                let hold = p.current.lock().unwrap(); // the copy thread stops here, just before its first file
+                let job = s.spawn(|| copy_now(std::slice::from_ref(&src), &dst, false, &p));
+                while !dst.join("src").is_dir() && !job.is_finished() { std::thread::sleep(std::time::Duration::from_millis(5)); }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if foreign { fs::write(dst.join("src/a.txt"), "someone else's").unwrap(); }
+                p.cancel.store(true, Relaxed);
+                drop(hold);
+                assert!(matches!(job.join().unwrap(), Ok(Copied::Cancelled)));
+            });
+            assert_eq!(dst.join("src").exists(), foreign, "nothing of the job itself is left");
+            if foreign { assert_eq!(fs::read_to_string(dst.join("src/a.txt")).unwrap(), "someone else's"); }
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_move_keeps_what_arrived_after_the_copy() {
         let d = tmp("movelate");
         tree(&d);
@@ -627,6 +708,25 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn zip_keeps_same_named_sources_apart() {
+        let d = tmp("zipsame");
+        for (dir, file, text) in [("a", "x.txt", "one"), ("b", "X.TXT", "two"), ("a/sub.d", "1.txt", "in a"), ("b/sub.d", "2.txt", "in b")] {
+            fs::create_dir_all(d.join(dir)).unwrap();
+            fs::write(d.join(dir).join(file), text).unwrap();
+        }
+        let z = d.join("out.zip");
+        let from = ["a/x.txt", "b/X.TXT", "a/sub.d", "b/sub.d"].map(|p| d.join(p));
+        zip_now(&from, &z, &Progress::new(String::new())).unwrap();
+        let names: Vec<String> = crate::zipx::list_dir(&z, "").unwrap().into_iter().map(|i| i.name).collect();
+        assert_eq!(names, ["X (2).TXT", "sub.d", "sub.d (2)", "x.txt"], "every source has its own name in the archive");
+        extract_one(&z, &d.join("back")).unwrap();
+        for (path, text) in [("x.txt", "one"), ("X (2).TXT", "two"), ("sub.d/1.txt", "in a"), ("sub.d (2)/2.txt", "in b")] {
+            assert_eq!(fs::read_to_string(d.join("back").join(path)).unwrap(), text, "{path}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// Our ZIP against an independent implementation, both ways, and against Windows' own tar.
     #[test]
     fn zip_agrees_with_other_implementations() {
@@ -659,6 +759,19 @@ mod tests {
         assert_eq!(fs::read(d.join("theirs/a/x.txt")).unwrap().len(), 90_000);
         assert_eq!(fs::read(d.join("theirs/raw.bin")).unwrap(), [1, 2, 3]);
         assert!(d.join("theirs/empty").is_dir());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_7z_name_with_a_drive_letter_is_refused() {
+        let d = tmp("7z-slip");
+        let a = d.join("t.7z");
+        let mut w = sevenz_rust2::ArchiveWriter::create(&a).unwrap();
+        let name = format!("a/C:winrust-7z-slip-{}.txt", std::process::id());
+        w.push_archive_entry(sevenz_rust2::ArchiveEntry::new_file(&name), Some(&b"x"[..])).unwrap();
+        w.finish().unwrap();
+        let e = extract_one(&a, &d.join("back")).unwrap_err();
+        assert!(e.contains("Неверное имя"), "{e}");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -788,5 +901,52 @@ mod tests {
         assert!(seek_penalty(Path::new(r"D:\Games")));
         clear_seek_cache();
         assert_eq!(SEEK_CACHE[3].load(Relaxed), 0);
+    }
+
+    #[test]
+    fn the_sorted_index_finds_what_the_scan_finds() {
+        // `a b`, `a.txt` and `ab` sort between `a` and `a\x` as text, but not by components
+        let raw = [r"C:\m\a", r"C:\m\a\x", r"C:\m\a b", r"C:\m\a b\y", r"C:\m\a.txt", r"C:\m\ab", r"C:\m\a\x\z.bin",
+            r"C:\m\A\x", r"C:\m", r"C:\m\a\x", r"D:\m\a", r"C:\n\a", r"C:\m\a\x\deep\er"];
+        let entries: Vec<(PathBuf, PathBuf, Option<u64>)> = raw.iter().map(|s| (PathBuf::from(s), PathBuf::new(), None)).collect();
+        let (scan, index) = (Under::with_index(&entries, false), Under::with_index(&entries, true));
+        for root in raw.iter().copied().chain([r"C:\m\a\x\z", r"C:\", r"E:\m"]) {
+            let root = Path::new(root);
+            let naive: Vec<usize> = (0..entries.len()).rev().filter(|&i| entries[i].0.strip_prefix(root).is_ok()).collect();
+            assert_eq!(scan.of(root), naive, "{}", root.display());
+            assert_eq!(index.of(root), naive, "{}", root.display());
+        }
+        assert!(Under::new(&entries, 50).sorted.is_some() && Under::new(&entries, 1).sorted.is_none());
+    }
+
+    #[test]
+    fn a_move_of_many_tops_removes_each_source() {
+        let d = tmp("manytops");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        let mut tops = vec![];
+        for n in 0..40 {
+            let name = if n % 2 == 0 { format!("f{n}.txt") } else { format!("f{n}") };
+            if n % 2 == 0 {
+                fs::create_dir_all(&src).unwrap();
+                fs::write(src.join(&name), "x").unwrap();
+            } else {
+                fs::create_dir_all(src.join(&name).join("in")).unwrap();
+                fs::write(src.join(&name).join("in/a.txt"), "x").unwrap();
+            }
+            tops.push((src.join(&name), dst.join(&name)));
+        }
+        let from: Vec<PathBuf> = tops.iter().map(|t| t.0.clone()).collect();
+        fs::create_dir_all(&dst).unwrap();
+        copy_now(&from, &dst, false, &Progress::new(String::new())).unwrap();
+        let mut entries = vec![];
+        for (s, _) in &tops {
+            walk(s, s.file_name().unwrap().into(), &mut entries).unwrap();
+        }
+        fs::write(src.join("f1/in/late.txt"), "late").unwrap();
+        assert!(finish_move_with(&tops, &entries, &Progress::new(String::new()), || true).is_err(), "f1 keeps a late file");
+        assert!(src.join("f1/in/late.txt").is_file() && !src.join("f1/in/a.txt").exists());
+        assert_eq!(fs::read_dir(&src).unwrap().count(), 1, "every other source was removed");
+        assert!(dst.join("f0.txt").is_file() && dst.join("f39/in/a.txt").is_file());
+        let _ = fs::remove_dir_all(&d);
     }
 }

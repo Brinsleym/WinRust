@@ -3,6 +3,8 @@
 use super::*;
 
 thread_local! {
+    pub(super) static READING: Cell<Option<u32>> = const { Cell::new(None) };
+    pub(super) static NOTE_SCROLL: Cell<i32> = const { Cell::new(0) };
     // real px a panel next to a bar of another monitor can take (`move_to_bar`); 0 = next to the main bar (`pop_room`)
     pub(super) static BAR_ROOM: Cell<i32> = const { Cell::new(0) };
     pub(super) static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -38,7 +40,7 @@ thread_local! {
     pub(super) static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
     pub(super) static MENU_X: Cell<i32> = const { Cell::new(0) };
     pub(super) static CAL_MINI: Cell<bool> = const { Cell::new(false) }; // the calendar shows the month alone (opened from the island's date)
-    pub(super) static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..4 (the power index) while Start asks "really?", else -1
+    pub(super) static CONFIRM: Cell<i32> = const { Cell::new(-1) }; // 0..5 (the power index) while Start asks "really?", else -1
     pub(super) static POWER_MENU: Cell<bool> = const { Cell::new(false) }; // Win7 Start: the shut-down button's arrow opened the power menu
     pub(super) static FIN: Cell<(i32, i32)> = const { Cell::new((0, 0)) }; // where the open flyout rests
     pub(super) static FIN_TOP: Cell<bool> = const { Cell::new(false) }; // fixed top rather than fixed bottom on resize
@@ -52,7 +54,7 @@ thread_local! {
     pub(super) static NET_READ: RefCell<ReadSlot<NetworkSnapshot>> = const { RefCell::new(ReadSlot::new()) };
     pub(super) static QUICK_READ: RefCell<ReadSlot<QuickState>> = const { RefCell::new(ReadSlot::new()) };
     pub(super) static BRIGHT_READ: RefCell<ReadSlot<i32>> = const { RefCell::new(ReadSlot::new()) };
-    pub(super) static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None, night_k: 0 }) };
+    pub(super) static QUICK_CACHE: Cell<QuickState> = const { Cell::new(QuickState { access: false, saver: false, night_light: None, night_k: 0, light: [true; 2] }) };
     pub(super) static BT_DEVS: RefCell<Vec<BtDev>> = const { RefCell::new(Vec::new()) };
     pub(super) static BT_ON: Cell<Option<bool>> = const { Cell::new(None) };
     pub(super) static BT_READY: Cell<bool> = const { Cell::new(false) };
@@ -167,6 +169,7 @@ pub(super) struct QuickState {
     pub(super) saver: bool,
     pub(super) night_light: Option<bool>,
     pub(super) night_k: u32, // the own filter's strength, 0 when off
+    pub(super) light: [bool; 2],
 }
 
 impl QuickState {
@@ -177,6 +180,7 @@ impl QuickState {
             saver: quick::energy_saver(),
             night_light: quick::night_light(),
             night_k: quick::night_kelvin(),
+            light: quick::windows_light(),
         }
     }
 }
@@ -209,7 +213,7 @@ pub(super) fn night_step_label(k: u32) -> String {
 /// without the focus, so it never lost it and stayed on screen with no way to close it: once its window shows, the bar
 /// brings it to the front, and a click anywhere else then hides it as from its own tray icon.
 pub(super) fn focus_when_shown(title: &'static str) {
-    std::thread::spawn(move || unsafe {
+    crate::shared::spawn(move || unsafe {
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             let w = FindWindowW(wide("Chrome_WidgetWin_1").as_ptr(), wide(title).as_ptr());

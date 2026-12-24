@@ -57,8 +57,7 @@ mod menus;
 mod openwith; // "Open with…": Windows' picker, else our own list of the file type's programs (#667)
 mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
 mod drop_effect;
-mod startup;
-mod navigate;
+mod startup; mod navigate;
 mod rowicons; // the icons of the file list, read in the background
 mod details; // the details pane on the right of the list (icon, name, type / size / location / date, Properties)
 mod finding;
@@ -66,7 +65,7 @@ mod edits;
 mod clipcue; // the cue on files waiting on the clipboard: cut = dimmed icon, copy = outline (#681)
 mod share;
 mod thumbq; // which picture is made next: the rows on screen first
-mod viewmode;
+mod viewmode; mod compact; // compact (#1786): "Decrease space between items", spacing numbers, pure and tested
 mod folders; // each folder's sort order and how often it is opened
 mod wm;
 use wm::{WM_DESKCHANGED, WM_DESTHUMB, WM_DIRSIZE, WM_GO, WM_JOB, WM_LABEL_FULL, WM_LOOK, WM_NAV, WM_NET, WM_RENAMED, WM_RETRY, WM_SEARCH, WM_SELECT, WM_TAB, WM_TAB_DRAG, WM_TAB_DRAG_LEAVE, WM_TAB_MOVE, WM_THUMB};
@@ -104,6 +103,7 @@ mod desk;
 
 
 fn main() {
+    winrust_common::crash::log_panics("rust-explorer");
     if env::args().nth(1).as_deref() == Some("--settings") {
         return winrust_common::settings::open_and_wait(&env::args().nth(2).unwrap_or_default());
     }
@@ -235,14 +235,7 @@ fn main() {
                     continue;
                 }
             }
-            // Ctrl+wheel over the folder area (items, empty space and margins): bigger or smaller, as in Explorer
-            if msg.message == WM_MOUSEWHEEL && msg.wParam & 0x0008 != 0 { // 8 = MK_CONTROL
-                let list = ST.with_borrow(|st| st.list);
-                if msg.hwnd == list || ui::over_list_area(list, msg.lParam) {
-                    zoom(GetAncestor(msg.hwnd, GA_ROOT), (msg.wParam >> 16) as u16 as i16 as i32);
-                    continue;
-                }
-            }
+            if msg.message == WM_MOUSEWHEEL && folder_wheel(&msg) { continue; }
             if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
                 let mods = winrust_common::shortcuts::current_mods();
                 let is_undo = winrust_common::shortcuts::get(winrust_common::shortcuts::Action::ExplorerUndo).matches(mods, msg.wParam as u32);

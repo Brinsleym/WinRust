@@ -2,7 +2,7 @@
 use super::*;
 
 thread_local! {
-    pub(super) static WIRED: Cell<bool> = const { Cell::new(false) }; // the default route is not Wi-Fi: a cable is in use (#555)
+    pub(super) static WIRED: Cell<bool> = const { Cell::new(false) }; // physical non-Wi-Fi default route (#555)
     pub(super) static EP: RefCell<Option<IAudioEndpointVolume>> = const { RefCell::new(None) };
 }
 
@@ -108,4 +108,4 @@ mod volume;
 mod wifi;
 
 pub(crate) use volume::{read_volume, set_volume, add_volume, toggle_mute};
-pub(crate) use wifi::{wlan_present, read_wifi, net};
+pub(crate) use wifi::{wlan_present, read_wifi, show_wifi, net};

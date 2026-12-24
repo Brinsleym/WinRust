@@ -62,6 +62,7 @@ pub(crate) struct St {
     pub(crate) scale: f32,
     pub(crate) round_with_region: bool, // DWM could not round the corners (Windows 10): clip with a region instead
     pub(crate) fonts: [isize; 5],
+    pub(crate) edit: editor::Edit,
     pub(crate) text: Vec<u16>,
     pub(crate) pending_input: Option<u16>,
     pub(crate) results: Vec<String>,
@@ -89,6 +90,8 @@ pub(crate) struct St {
     pub(crate) run: bool,              // Run mode (Win+R through the topbar): rows are commands, Enter starts the selected one
     pub(crate) run_src: Vec<run::Src>, // where each row of `results` comes from, in Run mode
     pub(crate) programs: Vec<String>,  // what Run can start by name (PATH, App Paths): read when Run mode opens
+    pub(crate) folder: run::Folder,    // the entries of the folder typed last into Run
+    pub(crate) folder_asked: String,   // the folder being read, or read last
     pub(crate) mods: Vec<winrust_common::mods::Mod>, // the user's mods, re-read on every open
     pub(crate) pins: Vec<String>,      // results pinned to the top of search (right-click menu), re-read on every open
     pub(crate) mod_keys: Vec<String>,  // command of each registered mod hotkey (hotkey id = MOD_KEY0 + index)
@@ -146,7 +149,7 @@ pub(crate) fn labels(path: &str) -> (String, String) {
 pub(crate) fn run_labels(line: &str, src: Option<run::Src>) -> (String, String) {
     use winrust_common::t;
     let desc = |i: usize| {
-        winrust_common::tables::extra(run::KNOWN[i].2, t!(run::KNOWN[i].1, run::KNOWN[i].2, ja: run::KNOWN[i].3, pt: run::KNOWN[i].4, zh: run::KNOWN[i].5))
+        winrust_common::tables::extra(run::KNOWN[i].2, t!(run::KNOWN[i].1, run::KNOWN[i].2, ja: run::KNOWN[i].3, pt: run::KNOWN[i].4, zh: run::KNOWN[i].5, es: run::KNOWN[i].6))
     };
     let known = run::describe(line).map(desc); // a typed or recent command we know gets its description too
     match src {
@@ -164,11 +167,11 @@ pub(crate) fn run_labels(line: &str, src: Option<run::Src>) -> (String, String) 
 pub(crate) fn target_height(s: &St) -> f32 {
     let p = |v: i32| v as f32 * s.scale;
     let rows = s.results.len().clamp(1, MAX_ROWS) as i32;
-    let base = if s.text.is_empty() && s.results.is_empty() { p(INPUT_H) } else { p(INPUT_H + PAD + rows * ROW_H + if s.results.is_empty() { PAD } else { FOOT_H }) };
+    let base = p(history_h(s)) + if s.text.is_empty() && s.results.is_empty() { p(INPUT_H) } else { p(INPUT_H + PAD + rows * ROW_H + if s.results.is_empty() { PAD } else { FOOT_H }) };
     if s.purge.is_some() {
-        p(INPUT_H + PAD + PANEL_H)
+        p(history_h(s)+INPUT_H + PAD + PANEL_H)
     } else if let Some(m) = &s.menu {
-        base.max(p(INPUT_H + PAD + MENU_PAD * 2 + m.len as i32 * MENU_ITEM_H + 6))
+        base.max(p(history_h(s)+INPUT_H + PAD + MENU_PAD * 2 + m.len as i32 * MENU_ITEM_H + 6))
     } else {
         base
     }

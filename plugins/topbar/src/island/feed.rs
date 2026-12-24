@@ -4,8 +4,11 @@ use super::*;
 
 /// Creates the window once (on the bar's thread) and shows or hides it for the setting. Safe to call any time.
 pub(crate) unsafe fn update() {
+    if !on() {
+        ST.with_borrow_mut(|s| (s.pinned, s.hover) = (false, false));
+    }
     if ST.with_borrow(|s| s.hwnd.is_null()) {
-        if !on() {
+        if !on() && !hud_on() && ST.with_borrow(|s| s.hud.is_none()) {
             return; // nothing to make until it is switched on
         }
         let hi = GetModuleHandleW(null());
@@ -28,8 +31,10 @@ pub(crate) unsafe fn update() {
             (s.w, s.h) = start;
         });
     }
-    poll_media();
-    watch_media();
+    if on() || hud_on() {
+        poll_media();
+        watch_media();
+    }
     let h = ST.with_borrow_mut(|s| {
         s.dirty = true;
         s.hwnd
@@ -39,13 +44,7 @@ pub(crate) unsafe fn update() {
 
 /// Reads the media session on a worker thread (WinRT calls wait); one at a time.
 pub(super) fn poll_media() {
-    if POLLING.swap(true, Relaxed) {
-        return;
-    }
-    std::thread::spawn(|| {
-        crate::quick::read_media();
-        POLLING.store(false, Relaxed);
-    });
+    crate::shared::spawn_one(&POLLING, crate::quick::read_media);
 }
 
 /// Windows' media events: a new track, play / pause, or another player taking over are read and shown at once
@@ -55,7 +54,7 @@ pub(super) fn watch_media() {
     if WATCHING.swap(true, Relaxed) {
         return;
     }
-    std::thread::spawn(|| {
+    let started = crate::shared::spawn(|| {
         use windows::Foundation::TypedEventHandler;
         use windows::Media::Control::{GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager};
         unsafe {
@@ -105,6 +104,9 @@ pub(super) fn watch_media() {
             let _ = &mgr;
         }
     });
+    if !started {
+        WATCHING.store(false, Relaxed);
+    }
 }
 
 /// A maximized window is under the island (on this screen, in front). Our own menus and the bar do not count:
@@ -125,8 +127,7 @@ pub(super) unsafe fn covered() -> bool {
     v
 }
 
-/// A line the island shows for a few seconds. Does nothing while the island, or its showing of changes, is off,
-/// and on any thread but the bar's.
+/// A change shown on the bar thread when alerts are enabled.
 pub(super) fn announce(glyph: &'static str, text: &str, ms: u64) {
     if !hud_on() {
         return;
