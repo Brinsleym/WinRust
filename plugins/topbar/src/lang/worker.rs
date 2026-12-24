@@ -1,5 +1,6 @@
 use super::*;
 use super::layouts::LANG_TRY;
+use super::menu::follow_in_picker;
 use std::sync::mpsc;
 use windows_sys::Win32::{System::{SystemServices::LANG_CHINESE, Threading::GetCurrentThreadId}, UI::Input::Ime::{IME_CMODE_NATIVE, ImmGetDefaultIMEWnd}};
 pub(super) unsafe fn focused_window(tid: u32, fallback: HWND) -> HWND {
@@ -147,6 +148,7 @@ pub(crate) unsafe fn refresh_lang() {
 
 pub(crate) unsafe fn lang_ready(bar: HWND) {
     LANG_BUSY.store(false, Relaxed);
+    follow_in_picker();
     let Some(result) = LANG_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         refresh_lang();
         return;
