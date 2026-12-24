@@ -11,7 +11,7 @@ mod worker;
 pub(crate) use layouts::{layouts, layout_names, LANG_TRY};
 #[cfg(test)]
 use layouts::{KlidHint, keyboard_tag, klid_hint, layout_short};
-pub(crate) use menu::{lang_menu, own_foreground, next_lang, picker};
+pub(crate) use menu::{lang_menu, own_foreground, next_lang, preview_picker};
 #[cfg(test)]
 use menu::row_to_mark;
 pub(crate) use worker::{lang_target, LangRetry, lang_retry, set_lang, init, stop, refresh_lang, lang_ready, LANG_LABEL, SIG};
