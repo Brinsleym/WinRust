@@ -4,6 +4,8 @@ use crate::autostart::{
     mark_session_value, may_end_explorer, missing_autostart, record_running, start_night_light,
     startup_run,
 };
+use crate::restarts::{PAUSE, Restarts};
+use crate::schedule;
 use crate::shell::{bar_up, dir, find_exe, hotkey_loop, log, watch_stray_windows, wide};
 use crate::{NO_WINDOW, quiet};
 use std::{
@@ -89,6 +91,7 @@ pub(crate) fn overlay() {
     if replace { watch_stray_windows(); } // Explorer is ended below: keep its dialogs on screen (#191)
     let wp = thread::spawn(|| winrust_common::wallpaper::bmp(false)); // the BMP the desktop window paints; the system wallpaper stays Explorer's
     start_night_light();
+    schedule::apply(); // the Night Light schedule saved in rust-settings (#1831), also at logon
     if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
     // Win+I / Win+E / Win+D live in reshell: its Run entry may be missing (another account's HKCU), and without it Explorer's own Win+I
     // fails once the shell is gone. A second copy exits at once (one hook per session).
@@ -112,10 +115,10 @@ pub(crate) fn overlay() {
 fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool) {
     let replace = policy.replace;
     let mut native_retry = Instant::now();
-    let (mut starts, mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, 0, false);
+    let (mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, false);
     let mut runtime_check: Option<Instant> = None;
     let began = Instant::now();
-    let mut since = began; // the first of the bar restarts being counted
+    let (mut bar, mut desk, mut desk_rest) = (Restarts::new(began), Restarts::new(began), began); // desk_rest: no desktop is started before
     // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
     let (list, expected, untracked) = if replace {
         let list = autostart();
@@ -133,6 +136,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let mut seen_procs = std::collections::HashSet::new();
     loop {
         thread::sleep(Duration::from_secs(3));
+        schedule::apply(); // turns Night Light on and off at the user's times while the session runs
         if !policy.custom_desktop && native_retry.elapsed() >= Duration::from_secs(15) {
             native_retry = Instant::now();
             if winrust_common::proc::shell_explorers().is_empty() { start_native_explorer(); }
@@ -171,7 +175,11 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         // the marker first: Settings sets it before it ends our desktop, so the gap until Explorer shows up is covered too
         let lent = || winrust_common::settings::explorer_lent() || (replace && killed && !winrust_common::proc::shell_explorers().is_empty());
         dmiss = if policy.custom_desktop && desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
-        if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
+        if dmiss >= 2 && Instant::now() >= desk_rest && !desk.allow(Instant::now()) {
+            log("overlay: the desktop keeps dying, left alone for 5 minutes");
+            (desk_rest, dmiss) = (Instant::now() + PAUSE, 0);
+        }
+        if dmiss >= 2 && Instant::now() >= desk_rest { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
         // After we ended the shell Explorer, a stray one may come back (Settings, an app, or a restart). End it again,
         // unless it is only lent by Settings. Kill promptly (no long cooldown) so a stray never stays visible for more
         // than one 3 s poll tick; the tick itself bounds how often we act.
@@ -185,15 +193,14 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         if bar_up() { misses = 0; continue; }
         misses += 1;
         if misses < 2 { continue; }
-        if since.elapsed() > Duration::from_secs(120) { (starts, since) = (0, Instant::now()); } // as in supervise: rare crashes do not add up
-        starts += 1;
-        if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
+        if !bar.allow(Instant::now()) {
             // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
             let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
             if replace { start_shell_explorer(); }
             log("overlay: topbar keeps dying, system shell restored");
             return;
         }
+        log(&format!("topbar respawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); // a failed start counts as one of the tries
         misses = 0;
     }
 }

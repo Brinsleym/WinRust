@@ -76,6 +76,15 @@ pub fn remove(r: &Rem) {
     }
 }
 
+fn day_mask(rows: &[Rem], (year, month): (i32, i32)) -> u32 {
+    rows.iter().map(|r| r.at).filter(|&(y, m, d, ..)| {
+        y == year && m == month && (1..=31).contains(&d)
+    }).fold(0, |bits, (_, _, d, ..)| bits | (1 << d))
+}
+
+pub fn marked_days(month: (i32, i32)) -> u32 {
+    day_mask(&LIST.lock().unwrap(), month)
+}
 /// The reminders of one day, in time order.
 pub fn on_day(d: (i32, i32, i32)) -> Vec<Rem> {
     LIST.lock().unwrap().iter().filter(|r| (r.at.0, r.at.1, r.at.2) == d).cloned().collect()
@@ -97,7 +106,7 @@ pub fn check() {
     for r in &due {
         crate::island::remind(&r.text); // the island shows it too, without taking the keyboard
     }
-    std::thread::spawn(move || {
+    crate::shared::spawn(move || {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let body: String = due.iter().map(|r| format!("{:02}:{:02}  {}", r.at.3, r.at.4, r.text)).collect::<Vec<_>>().join("\n");
@@ -125,4 +134,12 @@ mod tests {
         let r = Rem { at: (2026, 1, 2, 3, 4), text: "x y".into() };
         assert_eq!(line("2026-01-02 03:04|x y"), Some(r));
     }
+}
+
+#[test]
+fn month_marks_ignore_other_months_and_combine_duplicates() {
+    let at = |y, m, d| Rem { at: (y, m, d, 8, 30), text: String::new() };
+    let rows = [at(2026, 1, 1), at(2026, 1, 31), at(2026, 1, 1), at(2026, 2, 9), at(2025, 1, 2)];
+    assert_eq!(day_mask(&rows, (2026, 1)), 2 | (1 << 31));
+    assert_eq!(day_mask(&rows, (2026, 3)), 0);
 }

@@ -20,7 +20,8 @@ unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
         CHEV if msg == WM_LBUTTONDOWN => choose(hwnd),
         0 if msg == WM_LBUTTONDOWN => panel(hwnd, fly::Kind::Start),
         1.. => {
-            if (shift_click(msg, wp) || (msg == WM_MBUTTONDOWN && crate::opt(crate::Opt::MidNew) != 0)) && let Some(button) = button_key(i) {
+            if msg == WM_MBUTTONDOWN && crate::opt(crate::Opt::MidNew) == 2 { return; }
+            if (shift_click(msg, wp) || (msg == WM_MBUTTONDOWN && crate::opt(crate::Opt::MidNew) == 1)) && let Some(button) = button_key(i) {
                 launch_instance(button);
                 return;
             }
@@ -32,9 +33,9 @@ unsafe fn press_button(hwnd: HWND, i: i32, msg: u32, wp: WPARAM) {
                 // several windows: honor GroupClick if set, otherwise cycle (the list menu belongs to the primary bar)
                 WM_LBUTTONDOWN if wins.len() > 1 => {
                     if !crate::click_group(&wins) {
-                        let at = wins.iter().position(|&w| w == GetForegroundWindow());
-                        let w = wins[at.map_or(0, |a| (a + 1) % wins.len())];
-                        bring(w);
+                        if let Some(w) = crate::buttons::next_in_group(&wins, GetForegroundWindow()) {
+                            bring(w);
+                        }
                     }
                 }
                 // idle here but maybe open elsewhere: launch, and never touch that monitor's windows
@@ -128,13 +129,26 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             let now = (hwnd, over());
             if HOT.replace(now) != now {
                 tray::hover::leave(hwnd);
-                if (TAPP..TAPP + 64).contains(&now.1) {
-                    tray::hover::start(hwnd, icons(hwnd).get((now.1 - TAPP) as usize).copied(), NONE);
-                } else if matches!(now.1, CLOCK | CHEV) {
-                    tray::hover::start(hwnd, None, if now.1 == CHEV { TAPP } else { CLOCK });
+                if (TAPP..TAPP + 64).contains(&now.1) || matches!(now.1, CLOCK | CHEV) {
+                    let mut cr = RECT::default();
+                    GetClientRect(hwnd, &mut cr);
+                    let (side, shown) = right(hwnd);
+                    if matches!(now.1, CLOCK | CHEV) {
+                        let cell = if now.1 == CLOCK {
+                            RECT { left: cr.right - side.clock_w, right: cr.right - sc(6), ..cr }
+                        } else {
+                            let left = side.tray_x(cr.right, 0);
+                            RECT { left, right: left + side.cell, ..cr }
+                        };
+                        tray::hover::start(hwnd, None, if now.1 == CHEV { TAPP } else { CLOCK }, cell);
+                    } else {
+                        let slot = (now.1 - TAPP) as usize;
+                        let cell = tray_icon_bounds(cr, &side, slot, sc(tray::tray_px()));
+                        tray::hover::start(hwnd, shown.get(slot).copied(), NONE, cell);
+                    }
                 }
                 InvalidateRect(hwnd, null(), 0);
-            }
+            } else { tray::hover::moved(hwnd); }
         }
         WM_MOUSELEAVE => {
             HOT.set((null_mut(), NONE));

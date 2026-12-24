@@ -85,10 +85,12 @@ pub(super) unsafe fn complete(hw: HWND, kind: CompleteKind) {
             }
         }
         CompleteKind::Edit => {
-            if let Some(path) = crate::save_bitmap(piece, &app)
-                && !path.is_empty()
-            {
-                crate::open_editor(std::path::Path::new(&path));
+            // "To a file" is off: the editor still needs one, written before the clipboard takes the bitmap
+            let temp = (crate::opt(crate::Opt::ShotNoFile) != 0)
+                .then(|| std::env::temp_dir().join(format!("Screenshot {}.png", std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))))
+                .filter(|p| crate::encode(piece, p, "png"));
+            if let Some(path) = crate::shotcfg::edit_file(crate::save_bitmap(piece, &app), temp) {
+                crate::open_editor(&path);
             }
         }
         CompleteKind::Pin => {
@@ -219,6 +221,7 @@ pub(super) unsafe fn handle_sel_action(hw: HWND, act: SelAction) {
         SelAction::Copy => complete(hw, CompleteKind::Copy),
         SelAction::Save => complete(hw, CompleteKind::Save),
         SelAction::Edit => complete(hw, CompleteKind::Edit),
+        SelAction::Scroll => scroll::start(hw),
         SelAction::Pin => complete(hw, CompleteKind::Pin),
         SelAction::Text => {
             let pixels = ST.with_borrow(|slot| slot.as_ref().and_then(|s| unsafe { selection_pixels(s) }));

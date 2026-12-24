@@ -56,28 +56,45 @@ fn images_are_stored_deduplicated_and_parsed() {
 }
 
 #[test]
-fn pin_stays_in_place_and_clear_never_wipes_pinned_items() {
+    fn pin_sorts_first_without_overwriting_independent_protection() {
+        let mut v = vec![];
+        for s in ["a", "b", "c"] { push(&mut v, Content::Text(s.into())); }
+        toggle_protection(&mut v, 2);
+        toggle_pin(&mut v, 2);
+        assert!(v[0].pinned && v[0].protected);
+        push(&mut v, Content::Text("d".into()));
+        assert!(v[0].pinned);
+        toggle_pin(&mut v, 0);
+        assert!(v[3].protected && !v[3].pinned);
+        toggle_pin(&mut v, 1);
+        clear(&mut v);
+        assert_eq!(v.len(), 2);
+        assert!(v[0].pinned && v[1].protected);
+    }
+
+    #[test]
+    fn protection_stays_in_place_and_survives_clear() {
     let mut v = vec![];
     push(&mut v, Content::Text("one".into()));
     push(&mut v, Content::Text("two".into()));
     push(&mut v, Content::Text("three".into()));
-    // Order: three (0), two (1), one (2) -> pin "one" stays at index 2
-    toggle_pin(&mut v, 2);
-    assert!(v[2].pinned);
+        // Order: three (0), two (1), one (2) -> protect "one" stays at index 2
+        toggle_protection(&mut v, 2);
+        assert!(v[2].protected);
     assert_eq!(v[0].content, Content::Text("three".into()));
     assert_eq!(v[2].content, Content::Text("one".into()));
 
-    // New copy goes to index 0; pinned "one" shifts down naturally and stays pinned
+        // New copy goes to index 0; protected "one" shifts down naturally and stays protected
     push(&mut v, Content::Text("four".into()));
     assert_eq!(v[0].content, Content::Text("four".into()));
     assert_eq!(v[3].content, Content::Text("one".into()));
-    assert!(v[3].pinned);
+        assert!(v[3].protected);
 
     // Remove "four"
     remove(&mut v, 0);
     assert_eq!(v[0].content, Content::Text("three".into()));
 
-    // Clear removes unpinned items and NEVER wipes pinned items even if clicked again
+        // Repeated clears leave protected entries alone.
     clear(&mut v);
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].content, Content::Text("one".into()));
@@ -110,4 +127,117 @@ fn empty_hint_follows_snip_shortcut() {
     assert!(empty_hint(Shortcut::new(MOD_ALT | MOD_SHIFT, b'A' as u32)).contains("Alt+Shift+A"));
     let off = empty_hint(NONE);
     assert!(!off.contains("Win+Shift+S") && !off.contains("none"), "{off}");
+}
+
+/// The cut-early preview must be the one the full collapse gave: first four non-blank lines, single spaces, 240 chars.
+fn preview_text_full(s: &str) -> String {
+    let mut lines = Vec::new();
+    for line in s.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            lines.push(trimmed.split_whitespace().collect::<Vec<_>>().join(" "));
+            if lines.len() == 4 {
+                break;
+            }
+        }
+    }
+    let joined = if lines.is_empty() { s.split_whitespace().collect::<Vec<_>>().join(" ") } else { lines.join("\n") };
+    if joined.chars().count() > 240 { format!("{}…", joined.chars().take(240).collect::<String>()) } else { joined }
+}
+
+#[test]
+fn preview_text_matches_the_full_collapse() {
+    let mut cases: Vec<String> = ["", " ", "\n\n", "a", " a ", "a\r\nb", "a\rb", "\u{3000}x\u{a0}y\u{2028}z", "1\n2\n3\n4\n5", "\n \t\n a  b \n\n c"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    for n in 236..=244 {
+        cases.push("й".repeat(n));
+        cases.push(format!("{}\nb", "a".repeat(n)));
+        cases.push(format!("{} b", "a".repeat(n)));
+        cases.push(format!("x\n{}", "😀".repeat(n - 2)));
+    }
+    let atoms = ["w", "й", "😀", " ", "  ", "\t", "\n", "\r\n", "\u{a0}", "\u{3000}"];
+    let mut seed = 0x2545_f491_u32;
+    for _ in 0..3000 {
+        let mut s = String::new();
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        for _ in 0..seed % 400 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            s.push_str(atoms[seed as usize % atoms.len()]);
+        }
+        cases.push(s);
+    }
+    for s in &cases {
+        assert_eq!(preview_text(s), preview_text_full(s), "{s:?}");
+    }
+}
+
+#[test]
+fn preview_text_of_a_huge_copy_stays_short() {
+    let one_line = "word ".repeat(200_000);
+    let p = preview_text(&one_line);
+    assert_eq!(p.chars().count(), PREVIEW_CHARS + 1);
+    assert!(p.ends_with('…'));
+    assert_eq!(p, preview_text_full(&one_line));
+}
+
+#[test]
+fn pins_do_not_count_toward_history_limit_or_get_truncated() {
+    let mut v = vec![];
+    for i in 0..25 {
+        let text = format!("pin-{i}");
+        push(&mut v, Content::Text(text.clone()));
+        let idx = v.iter().position(|e| e.content == Content::Text(text.clone())).unwrap();
+        toggle_pin(&mut v, idx);
+    }
+    for i in 0..30 {
+        push(&mut v, Content::Text(format!("item-{i}")));
+    }
+    assert_eq!(v.len(), 50);
+    assert_eq!(v.iter().filter(|e| e.pinned).count(), 25);
+    let ordinary: Vec<_> = v.iter().filter(|e| !e.kept()).collect();
+    assert_eq!(ordinary.len(), 25);
+    assert_eq!(ordinary[0].content, Content::Text("item-29".into()));
+    assert_eq!(ordinary[24].content, Content::Text("item-5".into()));
+
+    let mut all_pins = vec![];
+    for i in 0..30 {
+        let text = format!("p-{i}");
+        push(&mut all_pins, Content::Text(text.clone()));
+        let idx = all_pins.iter().position(|e| e.content == Content::Text(text.clone())).unwrap();
+        toggle_pin(&mut all_pins, idx);
+    }
+    push(&mut all_pins, Content::Text("p-0".into()));
+    assert_eq!(all_pins.len(), 30);
+    assert!(all_pins.iter().all(|e| e.pinned));
+}
+
+#[test]
+fn repushing_a_pinned_entry_preserves_pin_order() {
+    let mut v = vec![];
+    for s in ["a", "b", "c"] {
+        push(&mut v, Content::Text(s.into()));
+    }
+    for _ in 0..3 {
+        toggle_pin(&mut v, 2);
+    }
+    let pinned_order = |v: &[Entry]| -> Vec<String> {
+        v.iter().filter(|e| e.pinned).map(|e| match &e.content { Content::Text(s) => s.clone(), _ => String::new() }).collect()
+    };
+    assert_eq!(pinned_order(&v), ["c", "b", "a"]);
+    push(&mut v, Content::Text("a".into()));
+    assert_eq!(pinned_order(&v), ["c", "b", "a"]);
+
+    push(&mut v, Content::Text("x".into()));
+    toggle_protection(&mut v, 3);
+    push(&mut v, Content::Text("y".into()));
+    push(&mut v, Content::Text("x".into()));
+    assert_eq!(v[3].content, Content::Text("x".into()));
+    assert!(v[3].protected && !v[3].pinned);
+    assert_eq!(v[4].content, Content::Text("y".into()));
 }

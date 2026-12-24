@@ -127,10 +127,14 @@ impl Parser {
         }
         Some(v)
     }
+    /// Brackets end a function's argument: in "sin(30)^2" the power belongs to the sine, not to the angle.
+    fn argument(&mut self) -> Option<f64> {
+        if self.s.get(self.i) == Some(&'(') { self.atom() } else { self.unary() }
+    }
     fn atom(&mut self) -> Option<f64> {
         for f in FUNCS {
             if self.eat(f) {
-                let x = self.unary()?;
+                let x = self.argument()?;
                 return Some(match f {
                     "sqrt" => x.sqrt(),
                     // whole multiples of 180 come out as exactly zero
@@ -148,10 +152,10 @@ impl Parser {
             }
         }
         if self.eat("√") {
-            return Some(self.unary()?.sqrt());
+            return Some(self.argument()?.sqrt());
         }
         if self.eat("exp") {
-            return Some(self.unary()?.exp());
+            return Some(self.argument()?.exp());
         }
         if self.eat("pi") || self.eat("π") {
             return Some(std::f64::consts::PI);
@@ -241,12 +245,12 @@ pub(super) fn bases(v: f64) -> String {
 pub(super) type Units = &'static [(&'static str, f64)];
 pub(super) fn categories() -> [(&'static str, Units); 6] {
     [
-        (t!("Длина", "Length", tw: "長度", uk: "Довжина"), &[("mm", 0.001), ("cm", 0.01), ("m", 1.0), ("km", 1000.0), ("in", 0.0254), ("ft", 0.3048), ("yd", 0.9144), ("mi", 1609.344)]),
-        (t!("Масса", "Mass", tw: "質量", uk: "Маса"), &[("g", 0.001), ("kg", 1.0), ("t", 1000.0), ("oz", 0.028349523125), ("lb", 0.45359237)]),
-        (t!("Данные", "Data", tw: "資料", uk: "Дані"), &[("bit", 0.125), ("B", 1.0), ("KB", 1024.0), ("MB", 1048576.0), ("GB", 1073741824.0), ("TB", 1099511627776.0)]),
-        (t!("Скорость", "Speed", tw: "速度", uk: "Швидкість"), &[("m/s", 1.0), ("km/h", 1.0 / 3.6), ("mph", 0.44704), ("knot", 0.514444)]),
-        (t!("Площадь", "Area", tw: "面積", uk: "Площа"), &[("cm²", 0.0001), ("m²", 1.0), ("ha", 10000.0), ("km²", 1e6), ("ft²", 0.09290304), ("acre", 4046.8564224)]),
-        (t!("Температура", "Temperature", tw: "溫度", uk: "Температура"), &[("°C", 0.0), ("°F", 1.0), ("K", 2.0)]),
+        (t!("Длина", "Length", tw: "長度", uk: "Довжина", es: "Longitud"), &[("mm", 0.001), ("cm", 0.01), ("m", 1.0), ("km", 1000.0), ("in", 0.0254), ("ft", 0.3048), ("yd", 0.9144), ("mi", 1609.344)]),
+        (t!("Масса", "Mass", tw: "質量", uk: "Маса", es: "Masa"), &[("g", 0.001), ("kg", 1.0), ("t", 1000.0), ("oz", 0.028349523125), ("lb", 0.45359237)]),
+        (t!("Данные", "Data", tw: "資料", uk: "Дані", es: "Datos"), &[("bit", 0.125), ("B", 1.0), ("KB", 1024.0), ("MB", 1048576.0), ("GB", 1073741824.0), ("TB", 1099511627776.0)]),
+        (t!("Скорость", "Speed", tw: "速度", uk: "Швидкість", es: "Velocidad"), &[("m/s", 1.0), ("km/h", 1.0 / 3.6), ("mph", 0.44704), ("knot", 0.514444)]),
+        (t!("Площадь", "Area", tw: "面積", uk: "Площа", es: "Área"), &[("cm²", 0.0001), ("m²", 1.0), ("ha", 10000.0), ("km²", 1e6), ("ft²", 0.09290304), ("acre", 4046.8564224)]),
+        (t!("Температура", "Temperature", tw: "溫度", uk: "Температура", es: "Temperatura"), &[("°C", 0.0), ("°F", 1.0), ("K", 2.0)]),
     ]
 }
 
