@@ -71,9 +71,13 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             };
             if FHOT.replace(n) != n {
                 tray::hover::leave(hwnd);
-                if n >= 0 && !dragging { tray::hover::start(hwnd, over_idx().get(n as usize).copied(), NONE); }
+                if n >= 0 && !dragging {
+                    let icons = over_idx();
+                    let cell = tray::overflow_icon_bounds(n as usize, icons.len().min(6));
+                    tray::hover::start(hwnd, icons.get(n as usize).copied(), NONE, cell);
+                }
                 InvalidateRect(hwnd, null(), 0);
-            }
+            } else if !dragging { tray::hover::moved(hwnd); }
             0
         }
         WM_MOUSELEAVE => {
@@ -127,6 +131,8 @@ pub(crate) unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, 
             InvalidateRect(hwnd, null(), 0);
             if e >= 1.0 {
                 KillTimer(hwnd, 1);
+            } else {
+                winrust_common::frames::next(hwnd, 1);
             }
             0
         }

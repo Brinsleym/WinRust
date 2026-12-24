@@ -36,6 +36,21 @@ mod tests {
     }
 
     #[test]
+    fn a_zip_on_the_command_line_opens_the_archive_itself() {
+        let d = std::env::temp_dir().join(format!("rx-startzip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let z = d.join("a.zip");
+        std::fs::write(&z, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        let parse = |args: &[String]| super::parse_start_target(args.iter().cloned());
+        // a double click on the desktop starts us with the archive: open it, not the folder holding it (#1788)
+        assert_eq!(parse(&[z.to_string_lossy().into_owned()]), (z.clone(), None));
+        // /select still means "show this file in its folder"
+        assert_eq!(parse(&[format!("/select,{}", z.display())]), (d.clone(), Some("a.zip".into())));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn new_window_keeps_the_default_folder_and_file_selection() {
         use std::path::PathBuf;
         let parse = |args: &[&str]| super::parse_start_target(args.iter().map(|a| (*a).to_string()));
@@ -111,7 +126,8 @@ mod tests {
         assert_eq!(super::bar_strips(Side::Top, Style::Normal, false, top_hidden, 1080), (34, 0));
         assert_eq!(super::bar_strips(Side::Bottom, Style::Normal, false, bottom, 1080), (0, 34));
         assert_eq!(super::bar_strips(Side::Bottom, Style::Normal, false, bottom_hidden, 1080), (0, 34));
-        assert_eq!(super::bar_strips(Side::Bottom, Style::Tiling, false, top, 1080), (34, 0));
+        assert_eq!(super::bar_strips(Side::Top, Style::Tiling, false, top, 1080), (34, 0));
+        assert_eq!(super::bar_strips(Side::Bottom, Style::Tiling, false, bottom, 1080), (0, 34));
         assert_eq!(super::bar_strips(Side::Top, Style::Normal, true, top, 1080), (0, 0));
 
         // Side bar strips (visible, mid-slide, fullscreen-slid-off, autohide, and secondary monitors).
@@ -228,6 +244,24 @@ mod tests {
         assert!(!console_dir(Path::new(r"Portable devices\Phone")) && !console_dir(&d.join(super::BIN)));
     }
 
+    /// rs-shell starts us with NUL as standard input: a console opened from here must not get it, or it closes at once (#1890).
+    #[test]
+    fn consoles_stay_open_when_our_own_input_is_nul() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::{Console::{GetStdHandle, STD_INPUT_HANDLE, SetStdHandle}, Threading::{TerminateProcess, WaitForSingleObject}};
+        let sys = PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32");
+        let nul = fs::File::open("NUL").unwrap();
+        let old = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        unsafe { SetStdHandle(STD_INPUT_HANDLE, nul.as_raw_handle() as _) };
+        let started = spawn_console(&sys.join("cmd.exe"), &env::temp_dir(), SW_HIDE);
+        unsafe { SetStdHandle(STD_INPUT_HANDLE, old) };
+        let p = started.unwrap();
+        let waited = unsafe { WaitForSingleObject(p.as_raw_handle() as _, 2000) };
+        unsafe { TerminateProcess(p.as_raw_handle() as _, 0) };
+        assert_eq!(waited, WAIT_TIMEOUT, "cmd closed by itself");
+        assert!(spawn_console(&sys.join("no such console.exe"), &env::temp_dir(), SW_HIDE).is_err());
+    }
+
     #[test]
     fn copy_as_path_quotes_every_selection_and_joins_with_crlf() {
         assert_eq!(path_text(&[]), "");
@@ -267,6 +301,42 @@ mod tests {
         assert_eq!(names(&v), ["A", "a.txt", "b.txt"]);
         sort_rows(&mut v, 1, true, false); // oldest first
         assert_eq!(names(&v), ["A", "b.txt", "a.txt"]);
+    }
+
+    #[test]
+    fn type_key_orders_by_kind_extension_and_name() {
+        let kind = |n: &str, d: bool| { let (t, e, _) = type_key(n, d); (t, e) };
+        assert_eq!(kind(r"C:\d\b.tar.gz", false), ("Файл GZ".into(), "GZ".into()));
+        assert_eq!(kind("notes.TXT", false), ("Файл TXT".into(), "TXT".into()));
+        assert_eq!(kind(".gitignore", false), ("Файл".into(), String::new()));
+        assert_eq!(kind("Makefile", false), ("Файл".into(), String::new()));
+        assert_eq!(kind("folder", true), ("Папка с файлами".into(), String::new()));
+        assert!(type_key("a.png", false) < type_key("b.txt", false), "the type and its extension come before the name");
+        assert!(type_key("a.txt", false) < type_key("b.txt", false), "same type: the name decides");
+        assert!(type_key("file 2.txt", false) < type_key("file 10.txt", false), "names in Windows' logical order");
+    }
+
+    #[test]
+    fn type_sort_groups_files_by_type_then_name() {
+        let mut v = vec![
+            r("z.txt", false, 0, 0), r("a.TXT", false, 0, 0), r("b.png", false, 0, 0),
+            r("Makefile", false, 0, 0), r("c.txt", false, 0, 0), r("Docs", true, 0, 0),
+        ];
+        sort_rows(&mut v, 2, true, false);
+        // folders first; plain files ("Файл") before typed ones; then by extension, same type by name
+        assert_eq!(names(&v), ["Docs", "Makefile", "b.png", "a.TXT", "c.txt", "z.txt"]);
+        sort_rows(&mut v, 2, false, false);
+        assert_eq!(names(&v), ["Docs", "z.txt", "c.txt", "a.TXT", "b.png", "Makefile"]);
+    }
+
+    #[test]
+    fn desktop_sort_menu_maps_every_item_to_its_column() {
+        assert_eq!(desk_sort_col(8), Some(0)); // name
+        assert_eq!(desk_sort_col(9), Some(1)); // date
+        assert_eq!(desk_sort_col(10), Some(3)); // size
+        assert_eq!(desk_sort_col(12), Some(2)); // type
+        assert_eq!(desk_sort_col(11), None); // arrange icons: keeps the current order
+        assert_eq!(desk_sort_col(20), None); // the folder menu's own sort ids
     }
 
     #[test]
@@ -365,6 +435,44 @@ mod tests {
         assert_eq!(date_text(0), "");
         let t = date_text(132_000_000_000_000_000); // some day in 2019, local time zone
         assert!(t.len() == 16 && t.starts_with("20"), "{t}");
+    }
+
+    #[test]
+    fn show_hidden_persists_across_restarts_and_stays_in_sync_with_marker() {
+        let dir = env::temp_dir().join(format!("rx-show-hidden-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let marker = dir.join("nested").join("show-hidden");
+
+        // Fresh start without a marker defaults to hidden files off.
+        let flag = AtomicBool::new(true);
+        assert!(!load_show_hidden_from(&flag, &marker));
+        assert!(!flag.load(Relaxed));
+
+        // Toggling on writes the marker (creating missing parent folders) and survives a restart.
+        assert!(toggle_show_hidden_at(&flag, &marker));
+        assert!(flag.load(Relaxed));
+        assert!(marker.exists());
+
+        let restarted = AtomicBool::new(false);
+        assert!(load_show_hidden_from(&restarted, &marker));
+        assert!(restarted.load(Relaxed));
+
+        // Another window that still had false locally keeps the marker present when toggled on.
+        let stale = AtomicBool::new(false);
+        assert!(toggle_show_hidden_at(&stale, &marker));
+        assert!(stale.load(Relaxed));
+        assert!(marker.exists());
+
+        // Toggling off removes the marker and stays off after a restart.
+        assert!(!toggle_show_hidden_at(&restarted, &marker));
+        assert!(!restarted.load(Relaxed));
+        assert!(!marker.exists());
+
+        let restarted_off = AtomicBool::new(true);
+        assert!(!load_show_hidden_from(&restarted_off, &marker));
+        assert!(!restarted_off.load(Relaxed));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

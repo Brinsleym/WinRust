@@ -129,7 +129,11 @@ pub(crate) unsafe fn quick_act(h: HWND, act: &str) {
         return;
     }
     if let Some(text) = act.strip_prefix("copy:") {
-        set_clip(text);
+        let equation = if GetKeyState(VK_SHIFT as i32) < 0 {
+            let q = st(|s| String::from_utf16_lossy(&s.text));
+            quick::expression(&q).filter(|_| quick::calc(&q).is_some()).map(|(e, _)| format!("{e}={text}"))
+        } else { None };
+        set_clip(equation.as_deref().unwrap_or(text));
     } else if let Some(url) = act.strip_prefix("sopen:") {
         if script::may_open(url) {
             ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL); // a mod's search row: sandbox rules
@@ -172,21 +176,30 @@ pub(crate) unsafe fn get_clip() -> String {
 }
 
 pub(crate) unsafe fn set_clip(text: &str) {
+    let _ = try_copy(GetActiveWindow(), text);
+}
+pub(crate) unsafe fn try_copy(h: HWND, text: &str) -> bool {
     use windows_sys::Win32::System::{DataExchange::*, Memory::*};
     let w = wide(text);
-    if OpenClipboard(null_mut()) == 0 {
-        return;
+    if OpenClipboard(h) == 0 {
+        return false;
     }
     EmptyClipboard();
+    let mut ok = false;
     let g = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
     if !g.is_null() {
-        std::ptr::copy_nonoverlapping(w.as_ptr(), GlobalLock(g) as *mut u16, w.len());
-        GlobalUnlock(g);
-        if SetClipboardData(13, g as _).is_null() {
-            GlobalFree(g); // CF_UNICODETEXT refused: the memory is still ours
+        let data = GlobalLock(g);
+        if !data.is_null() {
+            std::ptr::copy_nonoverlapping(w.as_ptr(), data as *mut u16, w.len());
+            GlobalUnlock(g);
+            ok = !SetClipboardData(13, g as _).is_null();
+        }
+        if !ok {
+            GlobalFree(g);
         }
     }
     CloseClipboard();
+    ok
 }
 
 // Mod hotkeys: ids from MOD_KEY0 up, re-registered on every open so an edited mod file takes effect without a restart.

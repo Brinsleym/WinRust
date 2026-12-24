@@ -30,7 +30,7 @@ pub(super) unsafe fn create_host() {
     HOST.set(host);
     HOST_HWND.store(host as isize, Relaxed);
     // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (icon data).
-    for m in [WM_COPYDATA, SET_OVERLAY, DESKTOP_SWIPE, SH_MSG.get()] {
+    for m in [WM_COPYDATA, SET_OVERLAY, THUMBBAR_ADD, THUMBBAR_UPDATE, DESKTOP_SWIPE, SH_MSG.get()] {
         ChangeWindowMessageFilterEx(host, m, MSGFLT_ALLOW, null_mut());
     }
     // ITaskbarList::HrInit reads the task band from this property of the first Shell_TrayWnd, which is ours: without it
@@ -50,11 +50,15 @@ pub(super) unsafe fn watch_explorer(bar: HWND, tray: HWND) {
         return;
     }
     let (p, bar) = (p as usize, bar as usize);
-    thread::spawn(move || unsafe {
+    let started = crate::shared::spawn(move || unsafe {
         WaitForSingleObject(p as HANDLE, INFINITE);
         CloseHandle(p as HANDLE);
         PostMessageW(bar as HWND, EXPLORER_GONE, 0, 0);
     });
+    if !started {
+        CloseHandle(p as HANDLE);
+        WATCHED.set(0); // tried again on the next look
+    }
 }
 
 /// Explorer's process ended, and Winlogon starts a new one at once. That one becomes the shell only in part when it finds

@@ -63,7 +63,7 @@ fn net_selftest(out: &str) {
         let (rx, tx) = all.get(&me).copied().unwrap_or((0, 0));
         Ok(tf!("pid={me} принято={rx} отправлено={tx} процессов_в_данных={}", "pid={me} received={rx} sent={tx} processes_in_data={}", ja: "pid={me} 受信={rx} 送信={tx} データ内のプロセス={}", pt: "pid={me} recebido={rx} enviado={tx} processos_nos_dados={}", zh: "pid={me} received={rx} sent={tx} processes_in_data={}", es: "pid={me} recibido={rx} enviado={tx} procesos_en_datos={}", de: "pid={me} empfangen={rx} gesendet={tx} Prozesse_in_Daten={}", tr: "pid={me} alınan={rx} gönderilen={tx} veri_işlemleri={}", tw: "pid={me} 已接收={rx} 已傳送={tx} 資料中的處理程序數={}", uk: "pid={me} отримано={rx} надіслано={tx} процесів_у_даних={}", all.len()))
     })();
-    let _ = std::fs::write(out, report.unwrap_or_else(|e| tf!("ОШИБКА: {e}", "ERROR: {e}", ja: "エラー: {e}", pt: "ERRO: {e}", zh: "错误：{e}", de: "FEHLER: {e}", fr: "ERREUR : {e}", tr: "HATA: {e}", tw: "錯誤：{e}", uk: "ПОМИЛКА: {e}")));
+    let _ = std::fs::write(out, report.unwrap_or_else(|e| tf!("ОШИБКА: {e}", "ERROR: {e}", ja: "エラー: {e}", pt: "ERRO: {e}", zh: "错误：{e}", es: "ERROR: {e}", de: "FEHLER: {e}", fr: "ERREUR : {e}", tr: "HATA: {e}", tw: "錯誤：{e}", uk: "ПОМИЛКА: {e}")));
 }
 
 /// (Re)registers the global "show the task manager" hotkey from the shortcut settings (none = off).
@@ -141,9 +141,7 @@ fn main() {
     // (panic = "abort" всё равно сначала вызывает этот хук.)
     let fallback_args = ifeo.clone().unwrap_or_default();
     std::panic::set_hook(Box::new(move |info| {
-        let dir = store::dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("crash.log"), format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
+        winrust_common::crash::record(&store::dir().join("crash.log"), info);
         sys::start_real_taskmgr(&fallback_args, true);
     }));
     let hidden = args.iter().any(|a| a == "--tray") || (sys::is_admin() && std::fs::remove_file(&tray_flag).is_ok()); // запуск из автозагрузки: сразу в трей
@@ -180,7 +178,7 @@ fn main() {
         .flags(if hidden { nwg::WindowFlags::MAIN_WINDOW } else { nwg::WindowFlags::MAIN_WINDOW | nwg::WindowFlags::VISIBLE })
         .icon(Some(&icon_big))
         .size((cfg.size.0 as i32, cfg.size.1 as i32))
-        .position(cfg.pos)
+        .position(single::usable_position(cfg.pos, cfg.size.0 as i32, scale))
         .title(title)
         .build(&mut win)
         .unwrap();
@@ -202,7 +200,7 @@ fn main() {
     let mut run_input = nwg::TextInput::default();
     nwg::TextInput::builder()
         .parent(&win)
-        .placeholder_text(Some(t!("например, notepad.exe", "e.g. notepad.exe", ja: "例: notepad.exe", pt: "por exemplo, notepad.exe", zh: "例如 notepad.exe", tw: "例如 notepad.exe", uk: "наприклад, notepad.exe")))
+        .placeholder_text(Some(t!("например, notepad.exe", "e.g. notepad.exe", ja: "例: notepad.exe", pt: "por exemplo, notepad.exe", zh: "例如 notepad.exe", es: "p. ej., notepad.exe", tw: "例如 notepad.exe", uk: "наприклад, notepad.exe")))
         .flags(nwg::TextInputFlags::TAB_STOP)
         .position((0, 0))
         .size((200, 22))
@@ -218,7 +216,7 @@ fn main() {
     let ui = Ui {
         page,
         nav_open: false,
-        th: theme(true),
+        th: ui::current_theme(true),
         rows: vec![],
         sel: None,
         hold: None,

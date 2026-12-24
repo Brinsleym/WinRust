@@ -202,7 +202,7 @@ unsafe fn act(a: Act) {
     match a {
         Act::ShowDesktop => {
             if !shell_surface_in_front() {
-                std::thread::spawn(i18n::desktop::toggle);
+                crate::shared::spawn(i18n::desktop::toggle);
             }
         }
         // the same messages the keyboard hook posts for Alt+Tab, its arrows and the Alt release

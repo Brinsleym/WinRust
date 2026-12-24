@@ -7,7 +7,7 @@ use ui::{Mode, proc, set_mode};
 use winrust_common::t;
 
 pub fn run() {
-    let h = window("wintools-calc", t!("Калькулятор", "Calculator", tw: "小算盤", uk: "Калькулятор"), 560, 500, proc, MAIN, 0);
+    let h = window("wintools-calc", t!("Калькулятор", "Calculator", tw: "小算盤", uk: "Калькулятор", es: "Calculadora"), 560, 500, proc, MAIN, 0);
     set_mode(h, Mode::Standard);
     let ctrl = |k: u8, id| (true, k as u16, id);
     crate::gui::run(h, &[(false, VK_RETURN, 8), (false, VK_ESCAPE, 9), ctrl(b'1', 10), ctrl(b'2', 11), ctrl(b'3', 12), ctrl(b'4', 13)]);
@@ -23,6 +23,14 @@ mod tests {
         assert_eq!(clean("sqrt(9)z", false), "sqrt(9)");
         assert_eq!(clean("sin(90)+0xFF", true), "sin(90)+0xff");
         assert_eq!(clean("0xff", false), "0");
+    }
+
+    #[test]
+    fn what_follows_a_bracketed_argument_applies_to_the_result() {
+        for (s, v) in [("sin(30)^2", "0.25"), ("log(1000)^2", "9"), ("sqrt(16)!", "24"), ("abs(-3)!", "6"), ("√(9)!", "6"), ("exp(0)%", "0.01"), ("-abs(3)^2", "-9"),
+            ("√16", "4"), ("sin -30", "-0.5"), ("√√16", "2")] {
+            assert_eq!(eval(s).map(show).as_deref(), Some(v), "{s}");
+        }
     }
 
     #[test]

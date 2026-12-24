@@ -58,19 +58,17 @@ pub(super) fn allows_history(dword_bytes: Option<&[u8]>) -> bool {
 }
 
 pub(super) fn trim(v: &mut Vec<Entry>) {
-    // Keep pinned entries intact while enforcing MAX on unpinned history.
-    while v.len() > MAX {
-        if let Some(pos) = v.iter().rposition(|e| !e.pinned) {
+    // Enforce MAX only on ordinary (unkept) entries so pins and protected entries never shrink history.
+    let unkept = v.iter().filter(|e| !e.kept()).count();
+    for _ in 0..unkept.saturating_sub(MAX) {
+        if let Some(pos) = v.iter().rposition(|e| !e.kept()) {
             v.remove(pos);
-        } else {
-            v.truncate(MAX);
-            break;
         }
     }
     // Bound total in-memory image bytes by dropping oldest unpinned images first.
     let mut total: usize = v.iter().map(Entry::image_bytes).sum();
     while total > MAX_TOTAL_IMAGE_BYTES {
-        if let Some(pos) = v.iter().rposition(|e| !e.pinned && matches!(e.content, Content::Image { .. })) {
+        if let Some(pos) = v.iter().rposition(|e| !e.kept() && matches!(e.content, Content::Image { .. })) {
             total -= v[pos].image_bytes();
             v.remove(pos);
         } else {
@@ -79,26 +77,34 @@ pub(super) fn trim(v: &mut Vec<Entry>) {
     }
 }
 
-/// The newest copy goes on top; a repeat moves up instead of appearing twice while keeping its pin state.
+/// A repeat updates recency for unpinned entries whilst keeping pinned entries in their pin order.
 pub fn push(v: &mut Vec<Entry>, content: Content) {
     match &content {
         Content::Text(s) if s.trim().is_empty() => return,
         Content::Image { dib, w, h } if dib.is_empty() || dib.len() > MAX_IMAGE_BYTES || *w <= 0 || *h <= 0 => return,
         _ => {}
     }
-    let was_pinned = if let Some(pos) = v.iter().position(|e| e.content == content) {
-        v.remove(pos).pinned
-    } else {
-        false
-    };
-    v.insert(0, Entry { content, pinned: was_pinned });
+    let next_order = v.iter().map(|e| e.order).max().unwrap_or_default() + 1;
+    let (pinned, protected, order) = v.iter().position(|e| e.content == content).map(|i| {
+        let old = v.remove(i);
+        (old.pinned, old.protected, if old.pinned { old.order } else { next_order })
+    }).unwrap_or((false, false, next_order));
+    v.push(Entry { content, pinned, protected, order });
+    by_recency(v);
     trim(v);
 }
 
-/// Toggles pin on `idx` in place without reordering the list.
+fn by_recency(v: &mut [Entry]) {
+    v.sort_by_key(|e| std::cmp::Reverse((e.pinned, e.order)));
+}
+
+pub(super) fn toggle_protection(v: &mut [Entry], idx: usize) {
+    if let Some(entry) = v.get_mut(idx) { entry.protected = !entry.protected; }
+}
 pub(super) fn toggle_pin(v: &mut [Entry], idx: usize) {
     if let Some(entry) = v.get_mut(idx) {
         entry.pinned = !entry.pinned;
+        by_recency(v);
     }
 }
 
@@ -109,9 +115,9 @@ pub fn remove(v: &mut Vec<Entry>, idx: usize) {
     }
 }
 
-/// Clears all unpinned entries, leaving pinned items untouched (matches Windows 11).
+/// Clear only ordinary history. An explicit removal still works for every card.
 pub fn clear(v: &mut Vec<Entry>) {
-    v.retain(|e| e.pinned);
+    v.retain(Entry::kept);
 }
 
 pub(super) fn format(name: &str) -> u32 {

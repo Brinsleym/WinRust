@@ -1,6 +1,6 @@
 use crate::catalog::{Group, UPD_TASKS, WINGET_TASK, regs, services, upd_services};
 use crate::probe::{
-    hosts_path, ps, psq, read_hosts, reg_set, run, strip_block, undo_path,
+    hosts_path, ps, psq, read_hosts, reg_set, run, starts_with_any, strip_block, task_enabled, undo_path,
     write_hosts,
 };
 use std::{
@@ -10,7 +10,7 @@ use std::{
 };
 use winrust_common::{
     reg, t, tf,
-    tweaks::{bg_regs, ntfs_regs, vbs_regs},
+    tweaks::{TELEMETRY_TASKS, bg_regs, ntfs_regs, vbs_regs},
 };
 
 /// The left-margin marker of an undo line: eight columns in every language.
@@ -116,8 +116,10 @@ pub(crate) fn restore_defender_exclusion(
 pub(crate) fn known(entry: &UndoEntry<'_>) -> bool {
     match *entry {
         UndoEntry::Service { name, .. } => services().iter().chain(&upd_services()).any(|s| s.0.eq_ignore_ascii_case(name)),
+        // debloat up to 0.8.8 wrote SubscribedContent-<id>Value, a name Windows does not read: its undo files must still work
+        UndoEntry::Registry { key, value, .. } if value.starts_with("SubscribedContent-") && value.ends_with("Value") => known(&UndoEntry::Registry { key, value: &value.replace("Value", "Enabled"), previous: "-" }),
         UndoEntry::Registry { key, value, .. } => regs().into_iter().chain(ntfs_regs()).chain(bg_regs()).chain(vbs_regs()).any(|r| r.0.eq_ignore_ascii_case(key) && r.1.eq_ignore_ascii_case(value)),
-        UndoEntry::EnableTask(name) => UPD_TASKS.iter().any(|p| name.to_lowercase().starts_with(&p.to_lowercase())),
+        UndoEntry::EnableTask(name) => starts_with_any(name, UPD_TASKS) || starts_with_any(name, TELEMETRY_TASKS),
         UndoEntry::DeleteTask(name) => name == WINGET_TASK,
         UndoEntry::DefenderExclusion { .. } | UndoEntry::HostsBlock => true,
     }
@@ -128,13 +130,14 @@ pub(crate) fn restore_entry(entry: UndoEntry<'_>) -> bool {
         return false;
     }
     match entry {
-        UndoEntry::Service { name, mode } => winrust_common::svc::set_start(name, mode),
+        // the program was uninstalled since and took its service along: nothing to put back
+        UndoEntry::Service { name, mode } => winrust_common::svc::set_start(name, mode) || !winrust_common::svc::exists(name),
         UndoEntry::Registry { key, value, previous: "-" } => delete_saved_value(key, value),
         UndoEntry::Registry { key, value, previous } => {
             previous.parse().is_ok_and(|data| reg_set(key, value, data))
         }
         UndoEntry::EnableTask(name) => {
-            run("schtasks.exe", &["/change", "/tn", name, "/enable"]).0 || task_is_missing(name, ps)
+            run("schtasks.exe", &["/change", "/tn", name, "/enable"]).0 || task_enabled(name) == Some(true) || task_is_missing(name, ps)
         }
         UndoEntry::DeleteTask(name) => {
             run("schtasks.exe", &["/delete", "/tn", name, "/f"]).0 || task_is_missing(name, ps)
@@ -177,7 +180,7 @@ pub(crate) fn undo_journal(path: &Path, read: io::Result<String>, mut restore: i
     for (line, entry) in entries.into_iter().rev() {
         let ok = restore(entry);
         failed += !ok as u32;
-        println!("{}", tf!("{0}  {1}", "{0}  {1}", ja: "{0}  {1}", pt: "{0}  {1}", zh: "{0}  {1}", tw: "{0}  {1}", uk: "{0}  {1}", restored(ok), line));
+        println!("{}", tf!("{0}  {1}", "{0}  {1}", ja: "{0}  {1}", pt: "{0}  {1}", zh: "{0}  {1}", es: "{0}  {1}", tw: "{0}  {1}", uk: "{0}  {1}", restored(ok), line));
     }
     if failed > 0 {
         return Err(tf!("{failed} элемент(ов) не восстановлено; файл отмены сохранён в {}", "{failed} item(s) not restored; the undo file is kept at {}", ja: "{failed} 件を元に戻せませんでした。元に戻すファイルは {} に残っています", pt: "{failed} item(ns) não restaurado(s); o arquivo de desfazer foi mantido em {}", zh: "{failed} 项未能恢复；撤销文件保留在 {}", es: "{failed} elemento(s) sin restaurar; el archivo para deshacer se conserva en {}", de: "{failed} Element(e) nicht wiederhergestellt; die Rückgängig-Datei bleibt unter {} erhalten", fr: "{failed} élément(s) non restauré(s) ; le fichier d’annulation est conservé dans {}", tr: "{failed} öğe geri yüklenemedi; geri alma dosyası burada: {}", tw: "{failed} 個項目未能還原；還原檔案已保留於 {}", uk: "{failed} ел. не відновлено; файл скасування збережено в {}", path.display()));
