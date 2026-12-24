@@ -132,6 +132,7 @@ pub(crate) unsafe fn stop() {
 }
 
 pub(crate) unsafe fn refresh_lang() {
+    follow_in_picker(); // before the skip below: Win+Space in the open menu leaves the app's own layout as it was
     let target = lang_target();
     let layout = GetKeyboardLayout(GetWindowThreadProcessId(target, null_mut()));
     // Non-IME layouts cannot change their indicator without target or HKL changing; skip idle worker wakeups.
@@ -148,7 +149,6 @@ pub(crate) unsafe fn refresh_lang() {
 
 pub(crate) unsafe fn lang_ready(bar: HWND) {
     LANG_BUSY.store(false, Relaxed);
-    follow_in_picker();
     let Some(result) = LANG_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         refresh_lang();
         return;
